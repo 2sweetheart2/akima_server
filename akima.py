@@ -182,9 +182,9 @@ class Akima:
 
             rsl = {'role': 'user', 'content': content}
             if len(str(content)) <= 250:
-                log.info(f"[telegram]", rsl)
+                log.info(f"[telegram] "+str(rsl))
             else:
-                log.info(f"[telegram]", str(rsl)[len(str(data)):len(str(data)) + 250])
+                log.info(f"[telegram] "+ str(rsl)[len(str(data)):len(str(data)) + 250])
 
             result = await self.send_message(rsl)
             structured = result.get("structured_response")
