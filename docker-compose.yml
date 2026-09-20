@@ -1,0 +1,10 @@
+services:
+  akima-server:
+    build: .
+    image: akima-server:latest
+    container_name: akima-server
+    ports:
+      - "8765:8765"
+    env_file:
+      - .env.prod
+    restart: unless-stopped
