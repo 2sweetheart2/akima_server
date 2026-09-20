@@ -3,6 +3,7 @@ import shutil
 from typing import List, Union, Optional, Dict
 
 from schemas import FolderPermission
+from utils.idk import log
 from utils.paths import AKIMA_FOLDER
 
 
@@ -95,7 +96,7 @@ class AkimaMemoryManager:
         :param include_dirs: Если True, в массив добавятся и пути к папкам.
         :param only_dirs: Если True, метод вернет ТОЛЬКО папки, проигнорировав файлы.
         """
-        print('[MEMORY MANAGER] Get files command.')
+        log.info('[MEMORY MANAGER] Get files command.')
         folder_to_scan = os.path.abspath(custom_folder) if custom_folder else self.akima_folder
         self._resolve_and_check_rights(folder_to_scan, "read")
 
@@ -124,7 +125,7 @@ class AkimaMemoryManager:
         """Создает файл, если у папки есть права на 'write'"""
         target_dir = self._safe_path("write", file_path)
         os.makedirs(target_dir, exist_ok=True)
-        print(f'[MEMORY MANAGER] Create file command ({file_path}/{file_name}). ')
+        log.info(f'[MEMORY MANAGER] Create file command ({file_path}/{file_name}). ')
         full_filepath = self._safe_path("write", file_path, file_name)
 
         mode = 'wb' if isinstance(file_content, bytes) else 'w'
@@ -138,7 +139,7 @@ class AkimaMemoryManager:
     def delete_file(self, file_path: str, file_name: Optional[str] = None) -> bool:
         """Удаляет файл или папку, если у нее есть права на 'delete'"""
         target = self._safe_path("delete", file_path, file_name)
-        print(f'[MEMORY MANAGER] Delete file command ({file_path}/{file_name}). ')
+        log.info(f'[MEMORY MANAGER] Delete file command ({file_path}/{file_name}). ')
         if not os.path.exists(target):
             return False
 
@@ -151,7 +152,7 @@ class AkimaMemoryManager:
     def read_data_from_file(self, file_path: str, file_name: str, as_bytes: bool = False) -> Optional[
         Union[str, bytes]]:
         """Читает файл, если у папки есть права на 'read'"""
-        print(f'[MEMORY MANAGER] Read file command ({file_path}/{file_name}). ')
+        log.info(f'[MEMORY MANAGER] Read file command ({file_path}/{file_name}). ')
         full_filepath = self._safe_path("read", file_path, file_name)
 
         if not os.path.exists(full_filepath) or os.path.isdir(full_filepath):

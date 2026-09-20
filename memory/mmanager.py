@@ -5,6 +5,7 @@ from pathlib import Path
 import pymysql
 
 from schemas import CalendarEvent, CalendarEventType
+from utils.idk import log
 
 
 class SQLiteStorage:
@@ -206,10 +207,10 @@ class MemoryManager:
 
     def __init__(self, config: dict, db_path="data/akima.db"):
         if config.get('local_storage', True):
-            print("MemoryManager: инициализация локального SQLite")
+            log.info("MemoryManager: инициализация локального SQLite")
             self.db = SQLiteStorage(db_path)
         else:
-            print("MemoryManager: инициализация удаленного MySQL")
+            log.info("MemoryManager: инициализация удаленного MySQL")
             self.db = MySQLStorage(config)
 
     def get_calendar_events(self, near_in_days: int = 7) -> list[CalendarEvent]:
@@ -301,12 +302,12 @@ class MemoryManager:
         self.db.save_event(cl_event)
 
     def remember(self, category: str, key: str, value: str, importance: float = 0.5, confidence: float = 1.0):
-        print(f"[LONG MEMORY] Save {key} with val {value}")
+        log.info(f"[LONG MEMORY] Save {key} with val {value}")
         now_str = datetime.now().isoformat()
         self.db.remember(category, key, value, importance, confidence, now_str)
 
     def forget(self, category: str, key: str):
-        print(f"[LONG MEMORY] Forget {key}")
+        log.info(f"[LONG MEMORY] Forget {key}")
         self.db.forget(category, key)
 
     def search(self, query: str, limit: int = 5):

@@ -25,6 +25,7 @@ from modules.selftrigger import TimerManager
 from modules.simple_tool_manager import get_tools
 from modules.telegram_tool import TelegramTool
 from schemas import MyContext2, AkimaResponse, LocalTimer, TimerType
+from utils.idk import log
 from utils.strings import AKIMA_PROMPT
 
 
@@ -65,7 +66,7 @@ class Akima:
         if self.tg_bot_token is None:
             self.telegram = None
             self.telegram_owner_id = None
-            print('telegram disabled')
+            log.warn('telegram disabled')
         else:
             self.telegram_owner_id = os.getenv('TELEGRAM_OWNER_ID')
             self.telegram = TelegramTool(self.tg_bot_token)
@@ -181,9 +182,9 @@ class Akima:
 
             rsl = {'role': 'user', 'content': content}
             if len(str(content)) <= 250:
-                print(f"[telegram]", rsl)
+                log.info(f"[telegram]", rsl)
             else:
-                print(f"[telegram]", str(rsl)[len(str(data)):len(str(data)) + 250])
+                log.info(f"[telegram]", str(rsl)[len(str(data)):len(str(data)) + 250])
 
             result = await self.send_message(rsl)
             structured = result.get("structured_response")
@@ -207,7 +208,7 @@ class Akima:
             self.telegram.send_message(msg["chat_id"], answer, parse_mode="Markdown")
         except Exception as e:
             self.telegram.send_message(msg["chat_id"], f"[telegram] send error: {e!r}")
-            print(f"[telegram] send error: {e!r}")
+            log.error(f"[telegram] send error: {e!r}")
         self.telegram.stop_typing(msg['chat_id'])
 
     def create_timer(self, name: str, time_in_seconds: int, trigger_message: str, timer_type: TimerType):
@@ -314,7 +315,7 @@ class Akima:
             middleware=[SummarizationMiddleware(model=self.model, backend=backend)],
             checkpointer=self.checkpointer,
         )
-        print('initialize cloud model...')
+        log.info('initialize cloud model...')
         serializable_events = [event.model_dump(mode="json") for event in self.memory_manager.get_calendar_events()]
 
         data = {

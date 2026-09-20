@@ -22,6 +22,7 @@ from pathlib import Path
 
 import requests
 
+from utils.idk import log
 from utils.paths import TELEGRAM_DOWNLOAD_PATH
 
 API_BASE = "https://api.telegram.org/bot{token}/{method}"
@@ -226,11 +227,11 @@ class TelegramTool:
                             await on_message(msg)
 
                     except Exception as e:
-                        print(f"[telegram_tool_v2] on_message error: {e}")
+                        log.error(f"[telegram_tool_v2] on_message error: {e}")
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                print(f"[telegram_tool_v2] polling error: {e}")
+                log.error(f"[telegram_tool_v2] polling error: {e}")
                 await asyncio.sleep(3)
 
     async def _handle_media_group(self, msg: dict, group_id: str, on_message):
@@ -276,7 +277,7 @@ class TelegramTool:
             # Для обратной совместимости оставим первый файл в сингл-поле
             final_msg["file"] = group["files"][0] if group["files"] else None
 
-            print(f"[telegram_tool_v2] Отправка склеенного альбома из {len(group['files'])} файлов")
+            log.info(f"[telegram_tool_v2] Отправка склеенного альбома из {len(group['files'])} файлов")
             await on_message(final_msg)
 
         except asyncio.CancelledError:
@@ -312,9 +313,9 @@ class TelegramTool:
                         if asyncio.iscoroutine(res):
                             asyncio.run(res)
                     except Exception as e:
-                        print(f"[telegram_tool_v2] on_message error: {e}")
+                        log.error(f"[telegram_tool_v2] on_message error: {e}")
             except Exception as e:
-                print(f"[telegram_tool_v2] polling error: {e}")
+                log.error(f"[telegram_tool_v2] polling error: {e}")
                 self._stop_event.wait(3)
 
     def start_polling_thread(self, on_message, allowed_ids=None):

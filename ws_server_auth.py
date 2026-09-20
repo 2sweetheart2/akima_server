@@ -24,9 +24,7 @@ from dotenv import load_dotenv
 import websockets
 
 from akima import Akima
-load_dotenv()
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-log = logging.getLogger("ws-server")
+from utils.idk import log
 
 AUTH_TIMEOUT = 10  # секунд на авторизацию после подключения
 AUTH_TOKEN = os.getenv("WS_SECRET")
@@ -141,7 +139,6 @@ async def handler(akima: Akima, ws):
                             raise last_error
                         raise RuntimeError("structured_response is None после 3 попыток")
                     parts = [p.model_dump(mode="json") for p in answers]
-                    print('Answer:',parts)
                     reply = {'type':'response','parts':parts}
                 except Exception:
                     traceback.print_exc()
@@ -188,6 +185,8 @@ async def main(host: str, port: int,config={}):
 
 
 if __name__ == "__main__":
+    load_dotenv(".env.dev")
+
     try:
         asyncio.run(main(
             os.getenv("WS_HOST"), int(os.getenv("WS_PORT")),{
