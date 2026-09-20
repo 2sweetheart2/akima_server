@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import datetime
+import getpass
 import json
 import os
 import platform
@@ -329,9 +330,7 @@ class Akima:
     def generate_info_data(self) -> dict:
         return {
             # Имя текущего пользователя в системе
-            "username": os.getlogin()
-            if hasattr(os, "getlogin")
-            else os.environ.get("USERNAME") or os.environ.get("USER"),
+            "username": getpass.getuser(),
             # Сетевое имя компьютера (hostname)
             "computer_name": platform.node(),
             # Краткое название ОС (Windows, Linux, Darwin для macOS)
