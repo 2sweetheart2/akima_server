@@ -165,10 +165,11 @@ async def main(host: str, port: int,config={}):
         config=config
     )
 
-
-    akima.telegram.start_polling_async(
-        akima.on_telegram_message, allowed_ids={akima.telegram_owner_id}
-    )
+    if akima.telegram is not None:
+        log.info(f'Telegram messages started! Only from {akima.telegram_owner_id}')
+        akima.telegram.start_polling_async(
+            akima.on_telegram_message, allowed_ids={akima.telegram_owner_id}
+        )
 
     log.info("Инициализация агента...")
     await akima.init()

@@ -68,7 +68,7 @@ class Akima:
             self.telegram_owner_id = None
             log.warn('telegram disabled')
         else:
-            self.telegram_owner_id = os.getenv('TELEGRAM_OWNER_ID')
+            self.telegram_owner_id = int(os.getenv('TELEGRAM_OWNER_ID'))
             self.telegram = TelegramTool(self.tg_bot_token)
 
             self.tlss += [
