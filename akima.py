@@ -8,7 +8,6 @@ import platform
 import traceback
 import uuid
 
-import aiomysql
 import aiosqlite
 from deepagents.backends import StateBackend
 from langchain.agents import create_agent
@@ -23,7 +22,7 @@ from modules.internet import InternetSearch
 from modules.memory import AkimaMemoryManager
 from modules.selftrigger import TimerManager
 from modules.simple_tool_manager import get_tools
-from modules.telegram_tool import TelegramTool
+from modules.telegram_tool import TelegramTool, TelegramError
 from schemas import MyContext2, AkimaResponse, LocalTimer, TimerType
 from utils.idk import log
 from utils.strings import AKIMA_PROMPT
@@ -120,6 +119,42 @@ class Akima:
                 name="long_memory_save_calendar_event",
                 description="""Сохраняет событие в календаре"""
             ),
+
+            StructuredTool.from_function(
+                func=self.memory_manager.get_goals,
+                name='get_goals',
+                description="""Выгружает все цели со всеми подзадачами из БД и собирает их в модели Pydantic"""
+            ),
+            StructuredTool.from_function(
+                func=self.memory_manager.save_goal,
+                name='save_goal',
+                description="""Принимает модель создания цели, сохраняет её в БД и возвращает сгенерированный id"""
+            ),
+            StructuredTool.from_function(
+                func=self.memory_manager.toggle_subtask,
+                name='toggle_subtask',
+                description="""Переключает статус выполнения конкретного шага (подзадачи)"""
+            ),
+            StructuredTool.from_function(
+                func=self.memory_manager.update_goal_status,
+                name='update_goal_status',
+                description="""Обновляет статус цели (active / done / frozen)"""
+            ),
+            StructuredTool.from_function(
+                func=self.memory_manager.get_goal_by_id,
+                name='get_goal_by_id',
+                description="""Получает одну цель со всеми её подзадачами по ID"""
+            ),
+            StructuredTool.from_function(
+                func=self.memory_manager.delete_goal,
+                name='delete_goal',
+                description="""Полностью удаляет цель и все её подзадачи из базы данных"""
+            ),
+            StructuredTool.from_function(
+                func=self.memory_manager.delete_subtask,
+                name='delete_subtask',
+                description="""Удаляет одну конкретную подзадачу (шаг) по её ID"""
+            ),
         ]
 
     async def telegram_callback(self, trigger: LocalTimer):
@@ -138,13 +173,38 @@ class Akima:
         try:
             data = {"platform": "telegram", 'is_owner': msg['chat_id'] == self.telegram_owner_id,
                     'datetime': datetime.datetime.now().isoformat(),
-                    'hint': """in telegram you can use MarkDown5 text style.\nFor example: 
-                    *bold text*
-                    _italic text_
-                    [text](URL)
-                    `inline fixed-width code`
-                    ```pre-formatted fixed-width code block```
-                    and etc.
+                    'hint': """DONT CALL TOOL FOR SEND MESSAGE IN TELEGRAM; your response will be automatically sent back to Telegram.
+                    In Telegram, you can format your text using Markdown (Markdown and MarkdownV2 modes). If you want Markdown just place word \"MARKDOWN\" (without \" on first place).
+
+Current Styles:
+**Bold text**              —  **bold**
+_Italic text_            — _italic_
+~~Strikethrough~~          — ~~strikethrough~~
+||Spoiler (hidden)||      — ||spoiler text||
+`Inline code`            — `code`
+[Link](URL)              — [Text](https://example.com)
+> Blockquote             — > Quote text (the > character at the start of the line)
+
+Pre-formatted code block with syntax highlighting:
+```python
+print("Hello World")
+```
+
+⚠️ Rules and Limitations (When Markdown Breaks):
+
+1. Spaces at the borders. Formatting symbols must touch the text directly. If there are spaces, the style will not apply:
+❌ ** text **
+   **text**
+
+2. Special character conflict. In MarkdownV2, the characters _, *, [, ], (, ), ~, `, >, #, +, -, =, |, {, }, ., ! are reserved. If you use them as regular text (e.g., in math formulas or usernames like @user_name), the message will fail to send and trigger an error.
+💡 Solution: You must escape them with a backslash: \_, \*, \.
+
+3. Characters inside URLs. If the URL inside the parentheses in [text](URL) contains a closing parenthesis ) or a backslash \, they must be escaped with a backslash, otherwise the link breaks.
+
+4. Overlapping tags. Nesting must be closed in the correct order (like Russian nesting dolls). You cannot close an outer style before an inner one:
+❌ **bold _and italic** just italic_
+   **bold _and italic_**
+
                     """}
             content = [{'type': 'text', 'text': json.dumps(data) + ' ' + text}]
             if 'files' in msg and msg['files'] is not None:
@@ -181,10 +241,7 @@ class Akima:
                     content.append(file_data)
 
             rsl = {'role': 'user', 'content': content}
-            if len(str(content)) <= 250:
-                log.info(f"[telegram] "+str(rsl))
-            else:
-                log.info(f"[telegram] "+ str(rsl)[len(str(data)):len(str(data)) + 250])
+            log.info(f"[telegram] {text} {str(len(content) - 1) + ' files' if len(content) > 1 else ''}")
 
             result = await self.send_message(rsl)
             structured = result.get("structured_response")
@@ -204,11 +261,66 @@ class Akima:
         except Exception as e:
             traceback.print_exc()
             answer = f"Ошибка: {e!r}"
-        try:
-            self.telegram.send_message(msg["chat_id"], answer, parse_mode="Markdown")
-        except Exception as e:
-            self.telegram.send_message(msg["chat_id"], f"[telegram] send error: {e!r}")
-            log.error(f"[telegram] send error: {e!r}")
+        MAX_RETRIES = 3
+        current_attempt = 0
+
+        while current_attempt < MAX_RETRIES:
+            try:
+                # Пытаемся отправить сообщение пользователю
+                is_mark_down = answer.startswith('MARKDOWN')
+                if is_mark_down:
+                    answer = answer[8:]
+                    self.telegram.send_message(msg["chat_id"], answer, parse_mode="Markdown")
+                else:
+                    self.telegram.send_message(msg["chat_id"], answer)
+                # Если улетело без ошибок — выходим из цикла
+                break
+
+            except TelegramError as te:
+                # Проверяем, что ошибка вызвана именно парсингом Markdown (обычно это Bad Request 400)
+                if te.error_code == 400 and "parse entities" in te.description:
+                    current_attempt += 1
+                    log.warning(
+                        f"[telegram] Модель прислала битый Markdown (попытка {current_attempt}/{MAX_RETRIES}). Ругаем её...")
+
+                    if current_attempt >= MAX_RETRIES:
+                        # Если попытки кончились, отправляем текст как обычную строку БЕЗ форматирования
+                        log.error("[telegram] Модель не смогла исправить разметку. Отправляем plain text.")
+                        self.telegram.send_message(msg["chat_id"], answer)  # Без parse_mode
+                        break
+
+                    # ПИНАЕМ МОДЕЛЬ ЧЕРЕЗ СИСТЕМНОЕ СООБЩЕНИЕ
+                    # Обязательно скармливаем ей точную ошибку из Telegram API, чтобы она поняла, где накосячила
+                    error_feedback = (
+                        f"Telegram вернул ошибку разметки текста: '{te.description}'. "
+                        f"Ты забыла закрыть какой-то символ вроде '*', '_', '`' или скобки! "
+                        f"Твой прошлый текст ответа был:\n{answer}\n\n"
+                        f"Если ты не хотела использовать Markdown добавь в начало текста \"PLAIN\""
+                        f"Срочно переделай ответ, исправь разметку и верни новый валидный AkimaResponse!"
+                    )
+
+                    # Заставляем её переписать ответ
+                    fix_result = await self.send_system_message(error_feedback)
+                    new_structured = fix_result.get("structured_response")
+
+                    if new_structured:
+                        answer = "\n\n".join(p.text for p in new_structured.answer_parts if p.text)
+                    else:
+                        # Если она и на системное ответила криво
+                        answer = "Ошибка генерации при исправлении разметки."
+                else:
+                    # Если это какая-то другая Telegram ошибка (например, бот заблокирован),
+                    # не мучаем модель, а просто прокидываем её в финальный блок логов
+                    log.error(f"[telegram] Другая ошибка Telegram API: {te!r}")
+                    self.telegram.send_message(msg["chat_id"], f"[telegram] Ошибка: {te.description}")
+                    break
+
+            except Exception as e:
+                # На случай прочих сетевых отвалов requests
+                log.error(f"[telegram] Непредвиденный сбой при отправке: {e!r}")
+                self.telegram.send_message(msg["chat_id"], f"[telegram] send error: {e!r}")
+                break
+
         self.telegram.stop_typing(msg['chat_id'])
 
     def create_timer(self, name: str, time_in_seconds: int, trigger_message: str, timer_type: TimerType):
@@ -291,16 +403,50 @@ class Akima:
                 conn = aiosqlite.connect(self.db_file_path, check_same_thread=False)
                 self.checkpointer = AsyncSqliteSaver(conn)
             else:
-                conn = await aiomysql.connect(
-                    host=self.program_config['bd_ip'],
-                    port=3306,
-                    user=self.program_config['bd_user'],
-                    password=self.program_config['bd_password'],
-                    db="akima_checkpointer",
-                    autocommit=True  # Важно!
-                )
-                # 2. Инициализируем MySQL чекпоинтер
-                self.checkpointer = AIOMySQLSaver(conn)
+                DB_URI = f"mysql+aiomysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}:3306/akima_checkpointer"
+
+                # 2. Создаем специальный класс-обертку, который умеет сам лечить отвалы сокетов
+                class ResilientMySQLSaver(AIOMySQLSaver):
+                    async def _get_alive_saver(self):
+                        """Проверяет соединение перед каждым действием и пересоздает его при отвале"""
+                        try:
+                            # Пробуем получить системный курсор, чтобы проверить жива ли база
+                            if self.conn and hasattr(self.conn, '_ensure_alive'):
+                                self.conn._ensure_alive()
+                        except Exception:
+                            print("[database] Соединение сдохло! Реанимируем чекпоинтер...")
+                            try:
+                                await self.__aexit__(None, None, None)
+                            except Exception:
+                                pass
+                            self._cm = None
+
+                        # Если контекста нет или сокет упал — создаем заново
+                        if not hasattr(self, '_cm') or self._cm is None:
+                            self._cm = AIOMySQLSaver.from_conn_string(DB_URI)
+                            initialized_saver = await self._cm.__aenter__()
+                            self.conn = initialized_saver.conn
+                        return self
+
+                    # Переопределяем главные асинхронные методы LangGraph, чтобы они шли через проверку сокета
+                    async def aget_tuple(self, config):
+                        saver = await self._get_alive_saver()
+                        return await super(ResilientMySQLSaver, saver).aget_tuple(config)
+
+                    async def aput(self, config, checkpoint, metadata, new_versions):
+                        saver = await self._get_alive_saver()
+                        return await super(ResilientMySQLSaver, saver).aput(config, checkpoint, metadata, new_versions)
+
+                    async def alist(self, config, *, filter=None, before=None, limit=None):
+                        saver = await self._get_alive_saver()
+                        return await super(ResilientMySQLSaver, saver).alist(config, filter=filter, before=before,
+                                                                             limit=limit)
+
+                # 3. Инициализируем наш бронебойный чекпоинтер
+                self.checkpointer = ResilientMySQLSaver(None)
+                # Первый раз принудительно открываем соединение
+                await self.checkpointer._get_alive_saver()
+
             await self.checkpointer.setup()
 
         backend = StateBackend()

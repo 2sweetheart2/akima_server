@@ -154,3 +154,80 @@ class ParsedPage(BaseModel):
     title: Optional[str] = None
     # Используем Union-типы для корректной сериализации списка элементов
     elements: List[TextBlock | ButtonElement | MediaElement] = Field(default_factory=list)
+
+
+
+
+
+class GoalStatus(str, Enum):
+    """Статусы жизненного цикла цели"""
+    ACTIVE = "active"
+    DONE = "done"
+    FROZEN = "frozen"
+
+
+class SubTaskBase(BaseModel):
+    """Базовая схема подзадачи для создания/обновления"""
+    title: str = Field(
+        description="Название шага или подзадачи",
+        min_length=1
+    )
+    position: int = Field(
+        description="Порядковый номер шага (начиная с 0 или 1)"
+    )
+
+
+class SubTaskCreate(SubTaskBase):
+    """Схема, используемая моделью, когда она создает новые шаги к цели"""
+    done: bool = Field(
+        default=False,
+        description="Статус выполнения шага"
+    )
+
+
+class SubTask(SubTaskBase):
+    """Полная модель подзадачи, извлеченная из базы данных"""
+    id: int = Field(description="Уникальный ID подзадачи в БД")
+    goal_id: int = Field(description="ID родительской цели")
+    done: bool = Field(description="Выполнен ли шаг")
+
+    class Config:
+        from_attributes = True
+
+
+class GoalBase(BaseModel):
+    """Базовая схема цели"""
+    title: str = Field(
+        description="Формулировка цели пользователя",
+        min_length=1
+    )
+    deadline: Optional[datetime] = Field(
+        default=None,
+        description="Дата и время дедлайна (ISO формат). Nullable, если цель бессрочная"
+    )
+
+
+class GoalCreate(GoalBase):
+    """Схема, которую возвращает ИИ (response_format), когда хочет создать новую цель вместе с шагами"""
+    status: GoalStatus = Field(
+        default=GoalStatus.ACTIVE,
+        description="Начальный статус цели"
+    )
+    subtasks: List[SubTaskCreate] = Field(
+        default_factory=list,
+        description="Список предварительных шагов для достижения цели"
+    )
+
+
+class Goal(GoalBase):
+    """Полная модель цели со всеми подзадачами, выгружаемая из БД"""
+    id: int = Field(description="Уникальный ID цели в БД")
+    status: GoalStatus = Field(description="Текущий статус цели")
+    created_at: datetime = Field(description="Время создания цели")
+    subtasks: List[SubTask] = Field(
+        default_factory=list,
+        description="Список всех шагов, привязанных к этой цели"
+    )
+
+    class Config:
+        from_attributes = True

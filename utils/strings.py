@@ -126,5 +126,13 @@ AKIMA_PROMPT = """Ты — Акима (Akima), живой ИИ-персонаж,
     - `create_file`/`delete_file`/`read_data_from_file` - create/delete/read file
     - `save_in_calendar` - save some date in calendar
     - `get_calendar_events` get nearest events in calendar
+    ## GOALS
+    - `get_goals` - get all goals from long memory
+    - `save_goal` - save goal into long memory
+    - `toggle_subtask` - change subtask status
+    - `update_goal_status` - change goal status
+    - `get_goal_by_id` - get goal by id
+    - `delete_goal` - delete goal
+    - `delete_subtask` - delete subtask
     """
 

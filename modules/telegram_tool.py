@@ -71,6 +71,12 @@ def sanitize_filename(name: str) -> str:
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
     return name[:150] or "file"
 
+class TelegramError(Exception):
+    def __init__(self, description: str, error_code: int = None, raw_data: dict = None):
+        super().__init__(f"Telegram API error ({error_code}): {description}")
+        self.description = description
+        self.error_code = error_code
+        self.raw_data = raw_data
 
 class TelegramTool:
     def __init__(self, token: str, transcriber=None,
@@ -92,11 +98,16 @@ class TelegramTool:
         resp = requests.post(url, json=params, timeout=LONG_POLL_TIMEOUT + 10)
         data = resp.json()
         if not data.get("ok"):
-            raise RuntimeError(f"Telegram API error: {data}")
+            raise TelegramError(
+                description=data.get("description", "Unknown error"),
+                error_code=data.get("error_code"),
+                raw_data=data
+            )
         return data["result"]
 
     # ---------- Отправка ----------
     def send_message(self, chat_id: int | str, text: str, **kwargs) -> dict:
+        log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={text}, {kwargs}')
         """Отправить текстовое сообщение. Возвращает объект Message."""
         return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
 
