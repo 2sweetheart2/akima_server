@@ -1,0 +1,362 @@
+"""
+Telegram tool для Акимы.
+Отправка и получение сообщений от имени бота через Telegram Bot API.
+
+Зависимости: requests (для sync) + asyncio (для polling).
+Встраивание в qasync-приложение:
+    tg = TelegramTool(BOT_TOKEN)
+    tg.start_polling_async(on_message, chat_id_whitelist={...})
+где on_message — async-функция, принимающая dict сообщения.
+Ответ отправляется: tg.send_message(chat_id, текст).
+
+Либо через синхронный поток:
+    tg.start_polling_thread(on_message_sync, allowed_ids={...})
+"""
+
+import asyncio
+import mimetypes
+import os
+import re
+import threading
+from pathlib import Path
+
+import requests
+
+from utils.paths import TELEGRAM_DOWNLOAD_PATH
+
+API_BASE = "https://api.telegram.org/bot{token}/{method}"
+LONG_POLL_TIMEOUT = 25  # сек, держим соединение открытым
+CHUNK_SIZE = 1 << 16
+
+
+def classify(msg: dict) -> tuple[str | None, str, str | None, int | None]:
+    """
+    Возвращает (kind, file_id, file_name, file_size) из сообщения,
+    либо (None, "", None, None), если файла нет.
+    kind: image | document | voice | audio | video
+    """
+    doc = msg.get("document")
+    if doc:
+        mime = doc.get("mime_type", "") or ""
+        kind = "image" if mime.startswith("image/") else "document"
+        return kind, doc["file_id"], doc.get("file_name"), doc.get("file_size")
+
+    for key, kind in (
+            ("photo", "image"),
+            ("sticker", "image"),
+            ("voice", "voice"),
+            ("video_note", "voice"),
+            ("audio", "audio"),
+            ("video", "video"),
+            ("animation", "video"),
+    ):
+        obj = msg.get(key)
+        if obj:
+            if key == "photo":  # photo — массив размеров, берём крупнейший
+                obj = max(obj, key=lambda p: p.get("file_size", 0))
+                return kind, obj["file_id"], f"photo_{obj.get('file_unique_id')}.jpg", obj.get("file_size")
+            mime = obj.get("mime_type", "") or ""
+            if kind == "document_like":
+                kind = "image" if mime.startswith("image/") else "document"
+            ext = mimetypes.guess_extension(mime) or ".bin"
+            name = obj.get("file_name") or f"{key}_{obj.get('file_unique_id')}{ext}"
+            return kind, obj["file_id"], name, obj.get("file_size")
+    return None, "", None, None
+
+
+def sanitize_filename(name: str) -> str:
+    """Убираем	path-трюки и мусор из имени файла."""
+    name = os.path.basename(name or "file")
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
+    return name[:150] or "file"
+
+
+class TelegramTool:
+    def __init__(self, token: str, transcriber=None,
+                 max_file_size: int = 50 * 1024 * 1024):
+        self._typing_tasks = {}
+        self.token = token
+        self.offset = 0  # last update_id + 1
+        self._stop_event = threading.Event()
+        self._async_task = None
+
+        self.download_dir = Path(TELEGRAM_DOWNLOAD_PATH)
+        self.download_dir.mkdir(parents=True, exist_ok=True)
+        self.transcriber = transcriber
+        self.max_file_size = max_file_size
+        self._media_groups = {}
+
+    def _call(self, method: str, **params):
+        url = API_BASE.format(token=self.token, method=method)
+        resp = requests.post(url, json=params, timeout=LONG_POLL_TIMEOUT + 10)
+        data = resp.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram API error: {data}")
+        return data["result"]
+
+    # ---------- Отправка ----------
+    def send_message(self, chat_id: int | str, text: str, **kwargs) -> dict:
+        """Отправить текстовое сообщение. Возвращает объект Message."""
+        return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
+
+    def reply(self, chat_id, text: str, reply_to_message_id: int) -> dict:
+        """Ответ на конкретное сообщение."""
+        return self.send_message(
+            chat_id, text, reply_to_message_id=reply_to_message_id, parse_mode="Markdown"
+        )
+
+    def send_file(self, chat_id, path: str | Path, caption: str = "") -> dict:
+        """Отправить локальный файл пользователю."""
+        p = Path(path)
+        method = "sendDocument"
+        if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+            method = "sendPhoto"
+        with open(p, "rb") as f:
+            resp = requests.post(
+                API_BASE.format(token=self.token, method=method),
+                data={"chat_id": chat_id, "caption": caption},
+                files={"document" if method == "sendDocument" else "photo": (p.name, f)},
+                timeout=120,
+            )
+        data = resp.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram API error: {data}")
+        return data["result"]
+
+    # ---------- Скачивание ----------
+    def get_file_path(self, file_id: str) -> str:
+        """Запросить у Telegram file_path для скачивания."""
+        return self._call("getFile", file_id=file_id)["file_path"]
+
+    def download_file(self, file_id: str, file_name: str, chat_id) -> dict:
+        """
+        Скачать файл в download_dir/<chat_id>/<file_name>.
+        Возвращает dict: {path, file_name, size}.
+        """
+        tg_path = self.get_file_path(file_id)
+        url = f"https://api.telegram.org/file/bot{self.token}/{tg_path}"
+        dest_dir = self.download_dir / str(chat_id)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / sanitize_filename(file_name)
+
+        with requests.get(url, stream=True, timeout=120) as r:
+            r.raise_for_status()
+            size = int(r.headers.get("content-length", 0))
+            if size > self.max_file_size:
+                raise ValueError(f"Файл слишком большой: {size} байт")
+            with open(dest, "wb") as f:
+                for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
+                    f.write(chunk)
+
+        return {"path": str(dest), "file_name": dest.name, "size": dest.stat().st_size, 'url': url}
+
+    # ---------- Получение (ручной режим) ----------
+
+    def get_updates(self, timeout: int = 0) -> list[dict]:
+        params = {"offset": self.offset, "allowed_updates": ["message"]}
+        if timeout:
+            params["timeout"] = timeout
+        return self._call("getUpdates", **params)
+
+    def _parse_updates(self, updates) -> list[dict]:
+        result = []
+        for upd in updates:
+            self.offset = upd["update_id"] + 1
+            msg = upd.get("message")
+            if not msg:
+                continue
+            item = {
+                "chat_id": msg["chat"]["id"],
+                "message_id": msg["message_id"],
+                "media_group_id": msg.get("media_group_id"),  # <--- ДОБАВИТЬ ЭТУ СТРОКУ
+                "from_name": msg.get("from", {}).get("first_name", ""),
+                "username": msg.get("from", {}).get("username"),
+                "text": msg.get("text", ""),
+                "date": msg.get("date"),
+                "file": None,
+            }
+
+            if 'caption' in msg:
+                item['text'] = msg['caption']
+            kind, file_id, name, size = classify(msg)
+            if kind:
+                try:
+                    info = self.download_file(file_id, name, item["chat_id"])
+                    mime, _ = mimetypes.guess_type(info["file_name"])
+                    info.update({"kind": kind, "mime_type": mime})
+                    item["file"] = info
+
+                    if kind == "voice" and self.transcriber:
+                        try:
+                            with open(info["path"], "rb") as f:
+                                item["text"] = self.transcriber(f.read())
+                        except Exception as e:
+                            item["text"] = f"[не удалось расшифровать голос: {e}]"
+                except Exception as e:
+                    item["text"] = (item["text"] + f" [ошибка скачивания файла: {e}]").strip()
+
+            result.append(item)
+        return result
+
+    def get_new_messages(self) -> list[dict]:
+        """Ручной режим: новые сообщения (+ скачанные файлы)."""
+        return self._parse_updates(self.get_updates())
+
+    # ---------- Long polling (async) ----------
+    async def _polling_loop_async(self, on_message, allowed_ids=None):
+        loop = asyncio.get_running_loop()
+        while not self._stop_event.is_set():
+            try:
+                updates = await loop.run_in_executor(
+                    None, lambda: self.get_updates(timeout=LONG_POLL_TIMEOUT)
+                )
+                for msg in self._parse_updates(updates):
+                    if allowed_ids and msg["chat_id"] not in allowed_ids:
+                        continue
+
+                    try:
+                        # Проверяем, принадлежит ли сообщение медиагруппе (альбому)
+                        media_group_id = msg.get("media_group_id")
+
+                        if media_group_id:
+                            # Обрабатываем пачку картинок
+                            await self._handle_media_group(msg, media_group_id, on_message)
+                        else:
+                            # Обычное одиночное сообщение улетает сразу
+                            await on_message(msg)
+
+                    except Exception as e:
+                        print(f"[telegram_tool_v2] on_message error: {e}")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"[telegram_tool_v2] polling error: {e}")
+                await asyncio.sleep(3)
+
+    async def _handle_media_group(self, msg: dict, group_id: str, on_message):
+        """Накапливает файлы из медиагруппы и отправляет их одним пакетом по таймауту"""
+        # Если группы еще нет в кэше — создаем структуру
+        if group_id not in self._media_groups:
+            self._media_groups[group_id] = {
+                "base_msg": msg,  # Сюда запишется первое сообщение (оно обычно с текстом/капшеном)
+                "files": [],  # Список всех файлов в альбоме
+                "timer_task": None  # Задача-таймер для отправки
+            }
+
+        # Сохраняем файл, если он распарсился в _parse_updates
+        if msg["file"]:
+            self._media_groups[group_id]["files"].append(msg["file"])
+
+        # Если в последующих апдейтах вдруг прилетел текст, а в первом не было — сохраняем
+        if msg["text"] and not self._media_groups[group_id]["base_msg"]["text"]:
+            self._media_groups[group_id]["base_msg"]["text"] = msg["text"]
+
+        # Сбрасываем/перезапускаем таймер ожидания (0.5 секунд достаточно, так как апдейты летят пачкой)
+        if self._media_groups[group_id]["timer_task"]:
+            self._media_groups[group_id]["timer_task"].cancel()
+
+        self._media_groups[group_id]["timer_task"] = asyncio.create_task(
+            self._wait_and_send_group(group_id, on_message)
+        )
+
+    async def _wait_and_send_group(self, group_id: str, on_message):
+        try:
+            # Ждем полсекунды после ПРИЛЕТА ПОСЛЕДНЕЙ картинки из пачки
+            await asyncio.sleep(0.5)
+
+            group = self._media_groups.pop(group_id, None)
+            if not group:
+                return
+
+            final_msg = group["base_msg"]
+
+            # Модифицируем структуру: теперь в поле "file" лежит не один файл,
+            # а массив "files". Твой агент сможет прочитать их циклом.
+            final_msg["files"] = group["files"]
+            # Для обратной совместимости оставим первый файл в сингл-поле
+            final_msg["file"] = group["files"][0] if group["files"] else None
+
+            print(f"[telegram_tool_v2] Отправка склеенного альбома из {len(group['files'])} файлов")
+            await on_message(final_msg)
+
+        except asyncio.CancelledError:
+            pass  # Таймер был перебит новой картинкой, это нормально
+
+    def start_polling_async(self, on_message, allowed_ids=None):
+        self._stop_event.clear()
+        self._async_task = asyncio.ensure_future(
+            self._polling_loop_async(on_message, allowed_ids)
+        )
+        return self._async_task
+
+    async def stop_polling_async(self):
+        self._stop_event.set()
+        if self._async_task:
+            self._async_task.cancel()
+            try:
+                await self._async_task
+            except asyncio.CancelledError:
+                pass
+            self._async_task = None
+
+    # ---------- Long polling (thread) ----------
+    def _polling_loop_thread(self, on_message, allowed_ids):
+        while not self._stop_event.is_set():
+            try:
+                updates = self.get_updates(timeout=LONG_POLL_TIMEOUT)
+                for msg in self._parse_updates(updates):
+                    if allowed_ids and msg["chat_id"] not in allowed_ids:
+                        continue
+                    try:
+                        res = on_message(msg)
+                        if asyncio.iscoroutine(res):
+                            asyncio.run(res)
+                    except Exception as e:
+                        print(f"[telegram_tool_v2] on_message error: {e}")
+            except Exception as e:
+                print(f"[telegram_tool_v2] polling error: {e}")
+                self._stop_event.wait(3)
+
+    def start_polling_thread(self, on_message, allowed_ids=None):
+        self._stop_event.clear()
+        t = threading.Thread(
+            target=self._polling_loop_thread,
+            args=(on_message, allowed_ids),
+            daemon=True,
+        )
+        t.start()
+        return t
+
+    def stop_polling(self):
+        self._stop_event.set()
+
+    # ---------- Служебное ----------
+    def get_me(self) -> dict:
+        return self._call("getMe")
+
+    def get_chat_id_by_update(self):
+        msgs = self.get_new_messages()
+        return msgs[-1]["chat_id"] if msgs else None
+
+    def set_typing(self, chat_id):
+        """Включить индикатор «печатает» в цикле, пока не вызовут stop_typing."""
+        self.stop_typing(chat_id)  # если уже был — гасим старый
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(self._typing_loop(chat_id))
+        self._typing_tasks[chat_id] = task
+
+    async def _typing_loop(self, chat_id):
+        try:
+            while True:
+                await asyncio.to_thread(
+                    self._call, "sendChatAction",
+                    chat_id=chat_id, action="typing"
+                )
+                await asyncio.sleep(4)  # статус живёт 5 сек — шлём чуть раньше
+        except asyncio.CancelledError:
+            pass
+
+    def stop_typing(self, chat_id):
+        task = self._typing_tasks.pop(chat_id, None)
+        if task:
+            task.cancel()
