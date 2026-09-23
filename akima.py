@@ -494,10 +494,8 @@ print("Hello World")
             tools=self.tlss,
             context_schema=MyContext2,
             response_format=AkimaResponse,
-            # middleware=[log_response, log_response1,ClearContextMiddleware(), SummarizationMiddleware(model=self.model, backend=backend)],
             system_prompt=AKIMA_PROMPT,
             middleware=[SummarizationMiddleware(model=self.model, backend=backend)],
-            checkpointer=self.checkpointer,
         )
         log.info('initialize cloud model...')
         serializable_events = [event.model_dump(mode="json") for event in self.memory_manager.get_calendar_events()]
