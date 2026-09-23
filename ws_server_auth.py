@@ -14,14 +14,13 @@ WebSocket-сервер Акимы с авторизацией по токену.
 
 import asyncio
 import json
-import logging
 import os
 import secrets
 import time
 import traceback
-from dotenv import load_dotenv
 
 import websockets
+from dotenv import load_dotenv
 
 from akima import Akima
 from utils.idk import log
@@ -39,7 +38,10 @@ def build_response(text: str, emotion: str = "neutral") -> str:
         {"type": "response", "text": f"Сервер получил: {text}", "emotion": emotion, "ts": now()},
         ensure_ascii=False,
     )
+
+
 clients: set = set()
+
 
 async def authenticate(ws) -> bool:
     """Ждём первое сообщение с токеном. Возвращает True, если авторизация пройдена."""
@@ -139,7 +141,7 @@ async def handler(akima: Akima, ws):
                             raise last_error
                         raise RuntimeError("structured_response is None после 3 попыток")
                     parts = [p.model_dump(mode="json") for p in answers]
-                    reply = {'type':'response','parts':parts}
+                    reply = {'type': 'response', 'parts': parts}
                 except Exception:
                     traceback.print_exc()
                     reply = {"type": "error", "error": "internal agent error"}
@@ -152,8 +154,7 @@ async def handler(akima: Akima, ws):
         clients.discard(ws)
 
 
-async def main(host: str, port: int,config={}):
-
+async def main(host: str, port: int, config={}):
     api_key = os.getenv("API_KEY")
     api_url = os.getenv("API_URL")
     if not api_key or not api_url:
@@ -183,18 +184,17 @@ async def main(host: str, port: int,config={}):
         await asyncio.Future()
 
 
-
-
 if __name__ == "__main__":
     load_dotenv(".env.dev")
 
     try:
         asyncio.run(main(
-            os.getenv("WS_HOST"), int(os.getenv("WS_PORT")),{
-            'local_storage':int(os.getenv("USE_MYSQL_LITE")) == 1,
-            'bd_ip':os.getenv("REMOTE_DB_IP"),
-            'bd_user':os.getenv('REMOTE_DB_USER'),
-            'bd_password':os.getenv('REMOTE_DB_PSW')
-        }))
+            os.getenv("WS_HOST"), int(os.getenv("WS_PORT")), {
+                'local_storage': int(os.getenv("USE_MYSQL_LITE")) == 1,
+                'bd_ip': os.getenv("REMOTE_DB_IP"),
+                'bd_user': os.getenv('REMOTE_DB_USER'),
+                'bd_password': os.getenv('REMOTE_DB_PSW'),
+                'dev': os.getenv("DEV").lower() == "true",
+            }))
     except KeyboardInterrupt:
         log.info("Остановка сервера")

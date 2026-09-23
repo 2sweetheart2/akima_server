@@ -14,6 +14,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import SummarizationMiddleware
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
+from langchain_openrouter import ChatOpenRouter
 from langgraph.checkpoint.mysql.aio import AIOMySQLSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
@@ -34,12 +35,18 @@ class Akima:
         self.config = {"configurable": {"thread_id": str(uuid.uuid4())}}
         self.checkpointer = None
         self.program_config = config
-
-        model = ChatOpenAI(
-            model="z-ai/glm-5.3-flash",
-            openai_api_base=api_url,
-            openai_api_key=api_key,
-        )
+        self.dev = self.program_config['dev']
+        if self.dev:
+            model = ChatOpenAI(
+                model="z-ai/glm-5.3-flash",
+                openai_api_base=api_url,
+                openai_api_key=api_key,
+            )
+        else:
+            model = ChatOpenRouter(
+                model="z-ai/glm-5.3-flash",
+                api_key=api_key,
+            )
 
         self.model = model
         self.api_key = api_key

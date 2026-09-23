@@ -12,6 +12,8 @@ langgraph~=1.2.11
 langchain-openai~=1.6.2
 langgraph-checkpoint-mysql~=3.0.0
 langgraph-checkpoint-sqlite~=3.1.1
+langchain-openrouter~=0.2.9
+
 curl-cffi~=0.16.3
 pydantic~=2.12.5
 websockets~=16.1.1
