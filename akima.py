@@ -9,6 +9,7 @@ import traceback
 import uuid
 
 import aiosqlite
+import langchain
 from deepagents.backends import StateBackend
 from langchain.agents import create_agent
 from langchain.agents.middleware import SummarizationMiddleware
@@ -27,7 +28,7 @@ from modules.telegram_tool import TelegramTool, TelegramError
 from schemas import MyContext2, AkimaResponse, LocalTimer, TimerType
 from utils.idk import log
 from utils.strings import AKIMA_PROMPT
-
+langchain.debug = True
 
 class Akima:
 
@@ -36,20 +37,7 @@ class Akima:
         self.checkpointer = None
         self.program_config = config
         self.dev = self.program_config['dev']
-        if self.dev:
-            model = ChatOpenAI(
-                model="z-ai/glm-5.3-flash",
-                openai_api_base=api_url,
-                openai_api_key=api_key,
-            )
-        else:
-            model = ChatOpenAI(
-                model="z-ai/glm-5.3-flash",
-                openai_api_key=api_key,
-                openai_api_base="https://openrouter.ai/api/v1"
-            )
 
-        self.model = model
         self.api_key = api_key
         self.api_url = api_url
 
@@ -164,6 +152,27 @@ class Akima:
                 description="""Удаляет одну конкретную подзадачу (шаг) по её ID"""
             ),
         ]
+
+        if self.dev:
+            model = ChatOpenAI(
+                model="z-ai/glm-5.3-flash",
+                openai_api_base=api_url,
+                openai_api_key=api_key,
+            )
+        else:
+
+            model = ChatOpenRouter(
+                model="z-ai/glm-5.3-flash",
+                streaming=False,
+                model_kwargs={
+                    # Принудительно передаем выбор инструментов в режиме 'auto'
+                    # напрямую в обход стандартной валидации LangChain
+                    "tool_choice": "auto"
+                }
+            )
+
+
+        self.model = model
 
     async def telegram_callback(self, trigger: LocalTimer):
         self.telegram.send_message(self.telegram_owner_id, f"Таймер {trigger.name} сработал!\n{trigger.message}")
@@ -436,56 +445,56 @@ print("Hello World")
     #         print(f"[vision] lock released: {file_path}")
 
     async def init(self):
-        if self.checkpointer is None:
-            if self.program_config['local_storage'] == True:
-                conn = aiosqlite.connect(self.db_file_path, check_same_thread=False)
-                self.checkpointer = AsyncSqliteSaver(conn)
-            else:
-                DB_URI = f"mysql+aiomysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}:3306/akima_checkpointer"
-
-                # 2. Создаем специальный класс-обертку, который умеет сам лечить отвалы сокетов
-                class ResilientMySQLSaver(AIOMySQLSaver):
-                    async def _get_alive_saver(self):
-                        """Проверяет соединение перед каждым действием и пересоздает его при отвале"""
-                        try:
-                            # Пробуем получить системный курсор, чтобы проверить жива ли база
-                            if self.conn and hasattr(self.conn, '_ensure_alive'):
-                                self.conn._ensure_alive()
-                        except Exception:
-                            print("[database] Соединение сдохло! Реанимируем чекпоинтер...")
-                            try:
-                                await self.__aexit__(None, None, None)
-                            except Exception:
-                                pass
-                            self._cm = None
-
-                        # Если контекста нет или сокет упал — создаем заново
-                        if not hasattr(self, '_cm') or self._cm is None:
-                            self._cm = AIOMySQLSaver.from_conn_string(DB_URI)
-                            initialized_saver = await self._cm.__aenter__()
-                            self.conn = initialized_saver.conn
-                        return self
-
-                    # Переопределяем главные асинхронные методы LangGraph, чтобы они шли через проверку сокета
-                    async def aget_tuple(self, config):
-                        saver = await self._get_alive_saver()
-                        return await super(ResilientMySQLSaver, saver).aget_tuple(config)
-
-                    async def aput(self, config, checkpoint, metadata, new_versions):
-                        saver = await self._get_alive_saver()
-                        return await super(ResilientMySQLSaver, saver).aput(config, checkpoint, metadata, new_versions)
-
-                    async def alist(self, config, *, filter=None, before=None, limit=None):
-                        saver = await self._get_alive_saver()
-                        return await super(ResilientMySQLSaver, saver).alist(config, filter=filter, before=before,
-                                                                             limit=limit)
-
-                # 3. Инициализируем наш бронебойный чекпоинтер
-                self.checkpointer = ResilientMySQLSaver(None)
-                # Первый раз принудительно открываем соединение
-                await self.checkpointer._get_alive_saver()
-
-            await self.checkpointer.setup()
+        # if self.checkpointer is None:
+        #     if self.program_config['local_storage'] == True:
+        #         conn = aiosqlite.connect(self.db_file_path, check_same_thread=False)
+        #         self.checkpointer = AsyncSqliteSaver(conn)
+        #     else:
+        #         DB_URI = f"mysql+aiomysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}:3306/akima_checkpointer"
+        #
+        #         # 2. Создаем специальный класс-обертку, который умеет сам лечить отвалы сокетов
+        #         class ResilientMySQLSaver(AIOMySQLSaver):
+        #             async def _get_alive_saver(self):
+        #                 """Проверяет соединение перед каждым действием и пересоздает его при отвале"""
+        #                 try:
+        #                     # Пробуем получить системный курсор, чтобы проверить жива ли база
+        #                     if self.conn and hasattr(self.conn, '_ensure_alive'):
+        #                         self.conn._ensure_alive()
+        #                 except Exception:
+        #                     print("[database] Соединение сдохло! Реанимируем чекпоинтер...")
+        #                     try:
+        #                         await self.__aexit__(None, None, None)
+        #                     except Exception:
+        #                         pass
+        #                     self._cm = None
+        #
+        #                 # Если контекста нет или сокет упал — создаем заново
+        #                 if not hasattr(self, '_cm') or self._cm is None:
+        #                     self._cm = AIOMySQLSaver.from_conn_string(DB_URI)
+        #                     initialized_saver = await self._cm.__aenter__()
+        #                     self.conn = initialized_saver.conn
+        #                 return self
+        #
+        #             # Переопределяем главные асинхронные методы LangGraph, чтобы они шли через проверку сокета
+        #             async def aget_tuple(self, config):
+        #                 saver = await self._get_alive_saver()
+        #                 return await super(ResilientMySQLSaver, saver).aget_tuple(config)
+        #
+        #             async def aput(self, config, checkpoint, metadata, new_versions):
+        #                 saver = await self._get_alive_saver()
+        #                 return await super(ResilientMySQLSaver, saver).aput(config, checkpoint, metadata, new_versions)
+        #
+        #             async def alist(self, config, *, filter=None, before=None, limit=None):
+        #                 saver = await self._get_alive_saver()
+        #                 return await super(ResilientMySQLSaver, saver).alist(config, filter=filter, before=before,
+        #                                                                      limit=limit)
+        #
+        #         # 3. Инициализируем наш бронебойный чекпоинтер
+        #         self.checkpointer = ResilientMySQLSaver(None)
+        #         # Первый раз принудительно открываем соединение
+        #         await self.checkpointer._get_alive_saver()
+        #
+        #     await self.checkpointer.setup()
 
         backend = StateBackend()
         self.timer_manager.init()
