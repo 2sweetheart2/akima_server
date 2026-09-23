@@ -43,9 +43,10 @@ class Akima:
                 openai_api_key=api_key,
             )
         else:
-            model = ChatOpenRouter(
+            model = ChatOpenAI(
                 model="z-ai/glm-5.3-flash",
-                api_key=api_key,
+                openai_api_key=api_key,
+                openai_api_base="https://openrouter.ai/api/v1"
             )
 
         self.model = model
