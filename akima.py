@@ -37,8 +37,8 @@ class Akima:
 
         model = ChatOpenAI(
             model="z-ai/glm-5.3-flash",
-            base_url=api_url,
-            api_key=api_key,
+            openai_api_base=api_url,
+            openai_api_key=api_key,
         )
 
         self.model = model
@@ -210,7 +210,9 @@ print("Hello World")
             if 'files' in msg and msg['files'] is not None:
                 for f in msg['files']:
                     file_data = {'type': 'image', 'url': f.get('url', '')}
-                    if f['kind'] == 'document':
+                    if f['kind'] == 'image':
+                        pass
+                    elif f['kind'] == 'document':
                         file_data['type'] = 'file'
                         file_data.pop('url')
                         with open(f['path'], "rb") as fff:
@@ -226,7 +228,9 @@ print("Hello World")
             elif msg['file'] is not None:
                 f = msg['file']
                 file_data = {'type': 'image', 'url': f.get('url', '')}
-                if f['kind'] == 'document':
+                if f['kind'] == 'image':
+                    pass
+                elif f['kind'] == 'document':
                     file_data['type'] = 'file'
                     file_data.pop('url')
                     with open(f['path'], "rb") as fff:
@@ -308,9 +312,35 @@ print("Hello World")
                     else:
                         # Если она и на системное ответила криво
                         answer = "Ошибка генерации при исправлении разметки."
+                elif te.error_code == 400 and "message text is empty" in te.description:
+                    current_attempt += 1
+                    log.warning(
+                        f"[telegram] Модель прислала пустой текст (попытка {current_attempt}/{MAX_RETRIES}). Ругаем её...")
+
+                    if current_attempt >= MAX_RETRIES:
+                        # Если попытки кончились, отправляем текст как обычную строку БЕЗ форматирования
+                        log.error("[telegram] Модель не смогла исправить текст.")
+                        self.telegram.send_message(msg["chat_id"], "*молчит*")  # Без parse_mode
+                        break
+
+                    # ПИНАЕМ МОДЕЛЬ ЧЕРЕЗ СИСТЕМНОЕ СООБЩЕНИЕ
+                    # Обязательно скармливаем ей точную ошибку из Telegram API, чтобы она поняла, где накосячила
+                    error_feedback = (
+                        f"Telegram вернул ошибку текста: '{te.description}'. "
+                        f"Ты забыла написать ответ. Если это было запланировано, то верни текст *молчу*"
+                        f"Срочно переделай ответ и верни новый валидный AkimaResponse!"
+                    )
+
+                    # Заставляем её переписать ответ
+                    fix_result = await self.send_system_message(error_feedback)
+                    new_structured = fix_result.get("structured_response")
+
+                    if new_structured:
+                        answer = "\n\n".join(p.text for p in new_structured.answer_parts if p.text)
+                    else:
+                        # Если она и на системное ответила криво
+                        answer = "Ошибка генерации при исправлении разметки."
                 else:
-                    # Если это какая-то другая Telegram ошибка (например, бот заблокирован),
-                    # не мучаем модель, а просто прокидываем её в финальный блок логов
                     log.error(f"[telegram] Другая ошибка Telegram API: {te!r}")
                     self.telegram.send_message(msg["chat_id"], f"[telegram] Ошибка: {te.description}")
                     break
