@@ -2,8 +2,11 @@ import asyncio
 import datetime
 import json
 import logging
-from zoneinfo import ZoneInfo
 
+from zoneinfo import ZoneInfo
+from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
+from apscheduler.schedulers.background import BackgroundScheduler
+from sqlalchemy import create_engine, text
 from langchain_core.tools import tool
 
 # Настройка логирования, чтобы видеть срабатывание задач
@@ -29,9 +32,7 @@ def _dispatch(user_id: str, self_prompt: str):
     sched._sync_worker_bridge(user_id, self_prompt)
 
 
-from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
-from apscheduler.schedulers.background import BackgroundScheduler
-from sqlalchemy import create_engine, text
+
 
 
 class LLMSelfScheduler:
