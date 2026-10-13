@@ -1,19 +1,5 @@
-"""
-Telegram tool для Акимы.
-Отправка и получение сообщений от имени бота через Telegram Bot API.
-
-Зависимости: requests (для sync) + asyncio (для polling).
-Встраивание в qasync-приложение:
-    tg = TelegramTool(BOT_TOKEN)
-    tg.start_polling_async(on_message, chat_id_whitelist={...})
-где on_message — async-функция, принимающая dict сообщения.
-Ответ отправляется: tg.send_message(chat_id, текст).
-
-Либо через синхронный поток:
-    tg.start_polling_thread(on_message_sync, allowed_ids={...})
-"""
-
 import asyncio
+import io
 import mimetypes
 import os
 import re
@@ -21,7 +7,9 @@ import threading
 from pathlib import Path
 
 import requests
+from pydub import AudioSegment
 
+from modules.rts.whisper import WhisperAudioProcessor
 from utils.idk import log
 from utils.paths import TELEGRAM_DOWNLOAD_PATH
 
@@ -71,6 +59,7 @@ def sanitize_filename(name: str) -> str:
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
     return name[:150] or "file"
 
+
 class TelegramError(Exception):
     def __init__(self, description: str, error_code: int = None, raw_data: dict = None):
         super().__init__(f"Telegram API error ({error_code}): {description}")
@@ -78,9 +67,11 @@ class TelegramError(Exception):
         self.error_code = error_code
         self.raw_data = raw_data
 
+
 class TelegramTool:
-    def __init__(self, token: str, transcriber=None,
+    def __init__(self, token: str, transcriber=None, whisper: WhisperAudioProcessor = None,
                  max_file_size: int = 50 * 1024 * 1024):
+        self.wishper = whisper
         self._typing_tasks = {}
         self.token = token
         self.offset = 0  # last update_id + 1
@@ -92,6 +83,7 @@ class TelegramTool:
         self.transcriber = transcriber
         self.max_file_size = max_file_size
         self._media_groups = {}
+        self.tts_module = None
 
     def _call(self, method: str, **params):
         url = API_BASE.format(token=self.token, method=method)
@@ -109,6 +101,7 @@ class TelegramTool:
     def send_message(self, chat_id: int | str, text: str, **kwargs) -> dict:
         log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={text}, {kwargs}')
         """Отправить текстовое сообщение. Возвращает объект Message."""
+        text = re.sub(r'\[.*?\]', '', text)
         return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
 
     def reply(self, chat_id, text: str, reply_to_message_id: int) -> dict:
@@ -162,6 +155,37 @@ class TelegramTool:
 
         return {"path": str(dest), "file_name": dest.name, "size": dest.stat().st_size, 'url': url}
 
+    def download_file_bytes(self, file_id: str) -> bytes:
+        tg_path = self.get_file_path(file_id)
+
+        url = f"https://api.telegram.org/file/bot{self.token}/{tg_path}"
+
+        response = requests.get(
+            url,
+            timeout=120,
+        )
+
+        response.raise_for_status()
+
+        data = response.content
+
+        if not data:
+            raise ValueError("Telegram вернул пустой файл")
+
+        if len(data) > self.max_file_size:
+            raise ValueError(
+                f"Файл слишком большой: {len(data)} байт"
+            )
+
+        log.info(
+            f"[TELEGRAM] Voice bytes: "
+            f"size={len(data)}, "
+            f"content_type={response.headers.get('Content-Type')}, "
+            f"header={data[:16]!r}"
+        )
+
+        return data
+
     # ---------- Получение (ручной режим) ----------
 
     def get_updates(self, timeout: int = 0) -> list[dict]:
@@ -170,17 +194,133 @@ class TelegramTool:
             params["timeout"] = timeout
         return self._call("getUpdates", **params)
 
-    def _parse_updates(self, updates) -> list[dict]:
+    def send_voice(self, chat_id: int | str, voice_bytes: bytes, caption: str = "") -> dict:
+        """
+        Отправляет готовые байты OGG/Opus как голосовое сообщение в Telegram.
+        """
+        log.info(f'[TELEGRAM] SendVoice; chat_id={chat_id}, size={len(voice_bytes)} bytes')
+
+        # Передаем байты через io.BytesIO, притворяясь файлом с расширением .ogg
+        voice_file = io.BytesIO(voice_bytes)
+        voice_file.name = "voice.ogg"
+
+        url = API_BASE.format(token=self.token, method="sendVoice")
+        resp = requests.post(
+            url,
+            data={"chat_id": chat_id, "caption": caption},
+            files={"voice": (voice_file.name, voice_file, "audio/ogg")},
+            timeout=120,
+        )
+        data = resp.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram API error during sendVoice: {data}")
+        return data["result"]
+
+    # ---------- Инструменты ИИ (Tools) ----------
+
+    async def transcribe_telegram_voice(
+            self,
+            ogg_bytes: bytes,
+    ) -> str:
+
+        return await self.wishper.transcribe_telegram_voice(
+            ogg_bytes
+        )
+
+    # Оборачиваем декоратором @tool, чтобы LangChain понимал её как инструмент
+    async def create_voice_message(self, chat_id: str, text: str) -> str:
+        """
+        Генерирует озвучку текста через FishTTS, конвертирует в OGG/Opus и отправляет голосовое сообщение.
+        Используй этот инструмент, если пользователь попросил ответить ему голосом или отправить аудиосообщение.
+        """
+        log.info(f"[TelegramTool] Запуск генерации голосового для: {text!r}")
+
+        pcm_buffer = io.BytesIO()
+
+        # Сбор чанков из FishTTS в один буфер
+        def on_audio_chunk(chunk: bytes):
+            if chunk:
+                pcm_buffer.write(chunk)
+
+        # Привязываем callback
+        self.tts_module.on_audio = on_audio_chunk
+
+        try:
+            # Убираем блокировку основного потока при расчетах нейросети FishTTS
+            await asyncio.to_thread(self.tts_module.start)
+            await asyncio.to_thread(self.tts_module.feed, text)
+            await asyncio.to_thread(self.tts_module.flush)
+            await asyncio.to_thread(self.tts_module.finish)
+            await asyncio.to_thread(self.tts_module.wait)
+        except Exception as e:
+            log.error(f"[TelegramTool] Ошибка FishTTS: {e}")
+            return f"Ошибка FishTTS: {e}"
+
+        pcm_data = pcm_buffer.getvalue()
+        if not pcm_data:
+            return "Аудиоданные пусты."
+
+        log.info("[TelegramTool] Конвертация PCM в OGG/Opus через pydub...")
+
+        # Временный файл для сохранения голосового сообщения
+        temp_voice_path = self.download_dir / f"temp_voice_{chat_id}.ogg"
+
+        # Выносим тяжелую конвертацию аудио и работу ffmpeg в отдельный системный поток
+        def convert_and_export():
+            audio = AudioSegment.from_raw(
+                io.BytesIO(pcm_data),
+                sample_width=2,
+                frame_rate=self.tts_module.sample_rate,
+                channels=1
+            )
+            audio.export(
+                str(temp_voice_path),
+                format="ogg",
+                codec="libopus",
+                bitrate="32k"
+            )
+
+        try:
+            # Запускаем синхронную конвертацию pydub асинхронно
+            await asyncio.to_thread(convert_and_export)
+        except Exception as e:
+            log.error(f"[TelegramTool] Ошибка конвертации Pydub: {e}")
+            if temp_voice_path.exists():
+                os.remove(temp_voice_path)
+            return f"Ошибка кодирования аудио: {e}"
+
+        # Отправка файла
+        try:
+            # Чтение файла — операция быстрая, но для порядка можно тоже в поток
+            with open(temp_voice_path, "rb") as f:
+                ogg_opus_bytes = f.read()
+
+            # Твой оригинальный вызов отправки
+            await asyncio.to_thread(self.send_voice, chat_id, ogg_opus_bytes)
+            return "Голосовое сообщение успешно отправлено!"
+
+        except Exception as e:
+            log.error(f"[TelegramTool] Ошибка отправки: {e}")
+            return f"Не удалось отправить голосовое: {e}"
+
+        finally:
+            if temp_voice_path.exists():
+                os.remove(temp_voice_path)
+
+    async def _parse_updates(self, updates) -> list[dict]:
         result = []
+
         for upd in updates:
             self.offset = upd["update_id"] + 1
+
             msg = upd.get("message")
             if not msg:
                 continue
+
             item = {
                 "chat_id": msg["chat"]["id"],
                 "message_id": msg["message_id"],
-                "media_group_id": msg.get("media_group_id"),  # <--- ДОБАВИТЬ ЭТУ СТРОКУ
+                "media_group_id": msg.get("media_group_id"),
                 "from_name": msg.get("from", {}).get("first_name", ""),
                 "username": msg.get("from", {}).get("username"),
                 "text": msg.get("text", ""),
@@ -188,31 +328,71 @@ class TelegramTool:
                 "file": None,
             }
 
-            if 'caption' in msg:
-                item['text'] = msg['caption']
+            if "caption" in msg:
+                item["text"] = msg["caption"]
+
             kind, file_id, name, size = classify(msg)
+
             if kind:
                 try:
-                    info = self.download_file(file_id, name, item["chat_id"])
-                    mime, _ = mimetypes.guess_type(info["file_name"])
-                    info.update({"kind": kind, "mime_type": mime})
-                    item["file"] = info
+                    # =========================
+                    # TELEGRAM VOICE
+                    # =========================
+                    if kind == "voice" and self.wishper:
+                        log.info(
+                            f"[TELEGRAM] Получено voice: "
+                            f"file_id={file_id}, size={size}"
+                        )
 
-                    if kind == "voice" and self.transcriber:
-                        try:
-                            with open(info["path"], "rb") as f:
-                                item["text"] = self.transcriber(f.read())
-                        except Exception as e:
-                            item["text"] = f"[не удалось расшифровать голос: {e}]"
+                        # Только RAM, никакого файла
+                        voice_bytes = await asyncio.to_thread(
+                            self.download_file_bytes,
+                            file_id,
+                        )
+
+                        log.info(
+                            f"[TELEGRAM] Voice загружен в RAM: "
+                            f"{len(voice_bytes)} bytes"
+                        )
+
+                        # OGG/Opus -> PCM -> Whisper
+                        text = await self.transcribe_telegram_voice(voice_bytes)
+                        item["text"] = '[VoiceOverTelegram] ' + text
+                        item["file"] = {
+                            "kind": "voice",
+                            "file_name": name,
+                            "size": len(voice_bytes),
+                        }
+                        log.info(f"[TELEGRAM] Whisper: {text!r}")
+
+                    # =========================
+                    # ВСЕ ОСТАЛЬНЫЕ ФАЙЛЫ
+                    # =========================
+                    else:
+                        info = await asyncio.to_thread(
+                            self.download_file,
+                            file_id,
+                            name,
+                            item["chat_id"],
+                        )
+
+                        mime, _ = mimetypes.guess_type(info["file_name"])
+                        info.update({
+                            "kind": kind,
+                            "mime_type": mime,
+                        })
+                        item["file"] = info
                 except Exception as e:
-                    item["text"] = (item["text"] + f" [ошибка скачивания файла: {e}]").strip()
+                    log.exception("[TELEGRAM] Ошибка обработки файла")
+
+                    item["text"] = (
+                            item["text"]
+                            + f" [ошибка обработки файла: {e}]"
+                    ).strip()
 
             result.append(item)
-        return result
 
-    def get_new_messages(self) -> list[dict]:
-        """Ручной режим: новые сообщения (+ скачанные файлы)."""
-        return self._parse_updates(self.get_updates())
+        return result
 
     # ---------- Long polling (async) ----------
     async def _polling_loop_async(self, on_message, allowed_ids=None):
@@ -222,7 +402,7 @@ class TelegramTool:
                 updates = await loop.run_in_executor(
                     None, lambda: self.get_updates(timeout=LONG_POLL_TIMEOUT)
                 )
-                for msg in self._parse_updates(updates):
+                for msg in await  self._parse_updates(updates):
                     if allowed_ids and msg["chat_id"] not in allowed_ids:
                         continue
 
@@ -312,32 +492,32 @@ class TelegramTool:
             self._async_task = None
 
     # ---------- Long polling (thread) ----------
-    def _polling_loop_thread(self, on_message, allowed_ids):
-        while not self._stop_event.is_set():
-            try:
-                updates = self.get_updates(timeout=LONG_POLL_TIMEOUT)
-                for msg in self._parse_updates(updates):
-                    if allowed_ids and msg["chat_id"] not in allowed_ids:
-                        continue
-                    try:
-                        res = on_message(msg)
-                        if asyncio.iscoroutine(res):
-                            asyncio.run(res)
-                    except Exception as e:
-                        log.error(f"[telegram_tool_v2] on_message error: {e}")
-            except Exception as e:
-                log.error(f"[telegram_tool_v2] polling error: {e}")
-                self._stop_event.wait(3)
+    # def _polling_loop_thread(self, on_message, allowed_ids):
+    #     while not self._stop_event.is_set():
+    #         try:
+    #             updates = self.get_updates(timeout=LONG_POLL_TIMEOUT)
+    #             for msg in await self._parse_updates(updates):
+    #                 if allowed_ids and msg["chat_id"] not in allowed_ids:
+    #                     continue
+    #                 try:
+    #                     res = on_message(msg)
+    #                     if asyncio.iscoroutine(res):
+    #                         asyncio.run(res)
+    #                 except Exception as e:
+    #                     log.error(f"[telegram_tool_v2] on_message error: {e}")
+    #         except Exception as e:
+    #             log.error(f"[telegram_tool_v2] polling error: {e}")
+    #             self._stop_event.wait(3)
 
-    def start_polling_thread(self, on_message, allowed_ids=None):
-        self._stop_event.clear()
-        t = threading.Thread(
-            target=self._polling_loop_thread,
-            args=(on_message, allowed_ids),
-            daemon=True,
-        )
-        t.start()
-        return t
+    # def start_polling_thread(self, on_message, allowed_ids=None):
+    #     self._stop_event.clear()
+    #     t = threading.Thread(
+    #         target=self._polling_loop_thread,
+    #         args=(on_message, allowed_ids),
+    #         daemon=True,
+    #     )
+    #     t.start()
+    #     return t
 
     def stop_polling(self):
         self._stop_event.set()

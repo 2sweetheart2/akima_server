@@ -133,7 +133,10 @@ class InternetSearch:
         :arg query - your string request for search, q=...
         :arg page - on one page max 10 InternetSearchResult, increase page to get next 10 results
         """
-        return self._get_search_ddg(query, page)
+        try:
+            return self._get_search_ddg(query, page)
+        except Exception as e:
+            return f"Erorr: {str(e)}"
 
     def try_to_extract_info_from_webpage(self, url) -> ParsedPage:
         """Try to get summary information from webpage.

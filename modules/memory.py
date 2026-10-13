@@ -18,10 +18,10 @@ class AkimaMemoryManager:
                 "write": True,
                 "delete": True
             },
-            str(os.path.abspath(".")):{
-                "read":True,
-                "write":False,
-                "delete":False
+            str(os.path.abspath(".")): {
+                "read": True,
+                "write": False,
+                "delete": False
             }
         }
 
@@ -30,7 +30,7 @@ class AkimaMemoryManager:
 
     @property
     def get_tools(self):
-        return [self.get_access_matrix,self.get_files,self.create_file,self.delete_file,self.read_data_from_file]
+        return [self.get_access_matrix, self.get_files, self.create_file, self.delete_file, self.read_data_from_file]
 
     def get_access_matrix(self) -> List[FolderPermission]:
         """
@@ -61,20 +61,35 @@ class AkimaMemoryManager:
 
     def _resolve_and_check_rights(self, base_path: str, action: str) -> None:
         """Внутренний метод проверки: входит ли base_path в разрешенные зоны и есть ли права на action"""
+        base_path = os.path.abspath(base_path)
+        akima_str = os.path.abspath(str(self.akima_folder))
 
-        # --- ЗАЩИТА ОТ РАЗНЫХ ДИСКОВ НА WINDOWS ---
-        # Проверяем дефолтную akima_folder
-        if os.path.splitdrive(self.akima_folder)[0].lower() == os.path.splitdrive(base_path)[0].lower():
-            if os.path.commonpath([self.akima_folder, base_path]) == self.akima_folder:
-                return
+        # --- 1. ПРИОРИТЕТНАЯ ПРОВЕРКА ДЛЯ AKIMA_FOLDER ---
+        # Сравниваем буквы дисков [0]
+        if os.path.splitdrive(akima_str)[0].lower() == os.path.splitdrive(base_path)[0].lower():
+            # Приводим к общему знаменателю для корректного commonpath
+            if os.path.commonpath([akima_str, base_path]) == akima_str:
+                return  # В akima_folder разрешено ВСЁ. Выходим без проверки корня проекта.
 
-        for allowed_folder, permissions in self._allowed_folders.items():
-            if os.path.splitdrive(allowed_folder)[0].lower() != os.path.splitdrive(base_path)[0].lower():
+        # --- 2. ПРОВЕРКА ОСТАЛЬНЫХ ПАПОК ПО СПЕЦИФИЧНОСТИ ---
+        # ИСПРАВЛЕНО: Сортируем по длине ПУТИ x[0], то есть от самых глубоких папок к корню проекта
+        sorted_allowed_folders = sorted(
+            self._allowed_folders.items(),
+            key=lambda x: len(x[0]),
+            reverse=True
+        )
+
+        for allowed_folder, permissions in sorted_allowed_folders:
+            allowed_folder_abs = os.path.abspath(allowed_folder)
+
+            # Сравниваем только буквы дисков [0]
+            if os.path.splitdrive(allowed_folder_abs)[0].lower() != os.path.splitdrive(base_path)[0].lower():
                 continue
 
-            if os.path.commonpath([allowed_folder, base_path]) == allowed_folder:
+            if os.path.commonpath([allowed_folder_abs, base_path]) == allowed_folder_abs:
                 if permissions.get(action, False):
                     return
+
                 raise PermissionError(f"Операция '{action}' запрещена для папки: {base_path}")
 
         raise PermissionError(
@@ -90,7 +105,8 @@ class AkimaMemoryManager:
         self._resolve_and_check_rights(target_path, action)
         return target_path
 
-    def get_files(self, custom_folder: Optional[str] = None, include_dirs: bool = False,only_dirs: bool = False) -> List[str]:
+    def get_files(self, custom_folder: Optional[str] = None, include_dirs: bool = False, only_dirs: bool = False) -> \
+    List[str]:
         """Возвращает список файлов. Можно передать custom_folder из разрешенных.
         :param custom_folder: Внешняя разрешенная папка (если None, сканирует akima_folder).
         :param include_dirs: Если True, в массив добавятся и пути к папкам.

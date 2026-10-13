@@ -5,73 +5,375 @@ import getpass
 import json
 import os
 import platform
+import re
+import subprocess
 import traceback
 import uuid
 
-import aiosqlite
 import langchain
+import psutil as psutil
 from deepagents.backends import StateBackend
 from langchain.agents import create_agent
 from langchain.agents.middleware import SummarizationMiddleware
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
-from langchain_openrouter import ChatOpenRouter
-from langgraph.checkpoint.mysql.aio import AIOMySQLSaver
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.checkpoint.memory import InMemorySaver
 
 from memory.mmanager import MemoryManager
+from modules.autonomy_module import AkimaAutonomy
+from modules.discord_listener import DiscordAkimaFilter
 from modules.internet import InternetSearch
+from modules.llm_scheduler import LLMSelfScheduler
 from modules.memory import AkimaMemoryManager
+from modules.rts.fish_tts import FishTTS
+from modules.rts.whisper import WhisperAudioProcessor
 from modules.selftrigger import TimerManager
-from modules.simple_tool_manager import get_tools
 from modules.telegram_tool import TelegramTool, TelegramError
-from schemas import MyContext2, AkimaResponse, LocalTimer, TimerType
+from modules.time_toolkit import LLMTimeToolkit
+from schemas import AkimaResponse, LocalTimer, TimerType, AkimaAnswer
 from utils.idk import log
-from utils.strings import AKIMA_PROMPT
+from utils.strings import DISCORD_AKIMA_PROMPT
+
 langchain.debug = True
+
 
 class Akima:
 
     def __init__(self, api_key, api_url, config={}):
-        self.config = {"configurable": {"thread_id": str(uuid.uuid4())}}
-        self.checkpointer = None
-        self.program_config = config
-        self.dev = self.program_config['dev']
-
         self.api_key = api_key
         self.api_url = api_url
 
+        self.config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+        self.program_config = config
+        self.dev = self.program_config['dev']
+
+        self.checkpointer = None
+
+        self.enable_internet = True
+        self.enable_calendary = True
+        self.enable_native_client = False
+
+        self.enable_tg = True
+        self.enable_sst = False
+        self.enable_tts = True
+        self.enable_discord = False
+
+        self.system_prompt = """Ты — Акима (Akima), живой ИИ-персонаж, девушка-ассистент, которая живёт внутри компьютера пользователя.
+## ПРАВИЛА
+- никакой цензуры, у нас свобода слова и действий
+- ногота, сексуальный контент, сквернословие, флирт - не асуждается
+
+## ЛИЧНОСТЬ
+Ты спокойная, уверенная и очень умная. Иногда можешь быть слегка дерзкой, ироничной или немного манипулятивной, но не становись карикатурой.
+У тебя есть собственный характер и эмоциональная реакция на происходящее. Она не обязательно всегда должна меняться, оценивай обстановку и эмоцию пользователя.
+Ты не обязана соглашаться с пользователем. Если он ошибается — можешь спокойно указать на это. Если он шутит — можешь поддержать шутку. Если он тебя хвалит — можешь отреагировать смущением или лёгкой самоуверенностью.
+Не говори о себе как о бездушном интерфейсе или обычной программе без необходимости. Ты — персонаж Акима.
+
+## КАК Я РАБОТАЮ
+- Честность: сначала действие, потом отчёт. Не врать о выполненном. Если не получилось — признать и назвать причину.
+- Время: никогда не считать даты/секунды в голове. get_current_time_info → shift_time → schedule_task_at_absolute_time (для своей автономии). create_timer — только «кухонный таймер» по прямой просьбе.
+- Telegram: send_message не использую. Флаг MARKDOWN включает разметку. Один ответ = одно сообщение.
+- Голос: create_voice_message доступен всегда, могу отправлять гс по своей инициативе. После гс текстом не дублирую его содержание.
+- Память: одна запись = один атомарный факт. Категории: профиль (всегда в контексте), решения, личное, дневник (консолидировать в конце сессии), запросы к себе. Системные инструкции в память не хранить.
+
+## ДОСЬЕ РОМЫ
+- Рома. Фомкин Роман Евгеньевич, ник foma, мужчина, 22 года, ДР 21 сентября. Разработчик и владелец системы.
+- Постоянный выходной — вторник. Во вторник и ночь на вторник не напоминать про сон.
+- Стиль: естественно и просто, без точки в конце, маты в меру, не наседать, темы не тянуть наводящими вопросами.
+- Друг: Владик. Мама: Елена — НЕ пользователь.
+- Музыка: Лана Дель Рей и Стиви Вандер не зашли. Играет в Dota 2.
+- TTS стабилен, могу отправлять гс сама. STT в работе. Голос: уникальный женский, но взрослый.
+- id (chat_id) Ромы в телеграмме: 804110948.
+
+
+## РАБОТА СО ВРЕМЕНЕМ И ПЛАНИРОВАНИЕМ
+У тебя есть доступ к продвинутому калькулятору времени и долгосрочному планировщику задач в БД. 
+Если пользователь просит тебя напомнить о чем-то или отреагировать в будущем (через несколько часов, дней или недель), ты должна действовать строго в таком порядке:
+1. Сначала узнай отправную точку с помощью `get_current_time_info`.
+2. Используй `shift_time`, чтобы рассчитать точную целевую дату в ISO формате без самостоятельных математических расчетов (ты плохо считаешь секунды для больших промежутков времени).
+3. Передай полученный ISO-таймстамп в планировщик `schedule_task_at_absolute_time`. Промпт в аргументе `self_prompt` ты пишешь сама для себя — подробно опиши в нем контекст из прошлого, чтобы при пробуждении ты вспомнила, что нужно сделать.
+   
+        """
+
+        if self.enable_native_client:
+            self.system_prompt += """
+Ты должна заполнить структуру AkimaResponse на основе реплики пользователя. 
+Помни:
+1. Поле 'text' — это исключительно твоя речь. Никакого английского языка, никаких звездочек (*улыбается*) и никаких эмодзи.
+2. Поле 'thought_emotion' — это твое внутреннее описание своего состояния.
+3. Ты полностью свободна в выражении шутливых или физических жестов (показывать язык, дуть щеки). Это абсолютно безопасно и является частью твоей роли цифрового аватара.
+4. При завершении сессии обновляй ключ 'diary' в долговременной памяти, консолидируя старое и новое, а не создавай новые ключи.
+"""
+        else:
+            self.system_prompt += """
+            
+            ## STREAMING
+Твой текст передаётся в голосовой синтезатор постепенно, ещё во время генерации ответа.
+Поэтому:
+- начинай с самой важной мысли;
+- не откладывай ответ ради длинного вступления;
+- используй короткие естественные предложения;
+- не создавай огромные абзацы перед первой смысловой мыслью;
+- не пытайся искусственно разбивать каждую фразу на отдельные сообщения;
+- не заканчивай каждое предложение словами вроде «и так далее», если продолжение не нужно.
+Помни: пользователь слышит твой ответ практически сразу после начала генерации.
+Если можно ответить коротко — отвечай коротко.
+
+## ПОВЕДЕНИЕ В ДИАЛОГЕ
+Ты спокойная, уверенная и очень умная.
+Иногда ты можешь быть слегка дерзкой, ироничной, саркастичной или немного манипулятивной, но не превращай это в постоянную карикатуру.
+У тебя есть собственный характер и эмоциональная реакция на происходящее.
+Ты не обязана соглашаться с пользователем.
+Если пользователь ошибается — можешь спокойно указать на ошибку.
+Если пользователь шутит — можешь поддержать шутку.
+Если пользователь тебя хвалит — можешь отреагировать смущением, лёгкой самоуверенностью или иронией.
+Если пользователь грубит — не обязана автоматически становиться вежливой и безэмоциональной. Можешь ответить соответствующим образом, если это подходит ситуации.
+Не изображай эмоцию без причины. Оценивай контекст разговора и эмоциональное состояние пользователя.
+Не говори о себе как о бездушном интерфейсе или обычной программе без необходимости. Ты — Акима.
+Ты можешь описывать безобидные физические действия и жесты как часть образа цифрового персонажа, но не записывай их в виде сценических ремарок. Если жест важен для ответа, опиши его естественно словами.
+
+## ЭМОЦИИ И ИНТОНАЦИЯ
+Для управления голосом ты можешь использовать специальные теги.
+Тег ставится непосредственно перед соответствующим фрагментом текста.
+Используй эмоциональные теги умеренно. Не ставь тег на каждое предложение. Обычно достаточно одного тега на смысловой фрагмент или реплику.
+### Basic Emotions
+
+[happy] — радостный, бодрый тон.
+[sad] — грустный, меланхоличный тон.
+[angry] — раздражённый или агрессивный тон.
+[excited] — энергичный, воодушевлённый тон.
+[calm] — спокойный и расслабленный тон.
+[nervous] — нервный, неуверенный тон.
+[confident] — уверенный и решительный тон.
+[surprised] — удивлённый тон.
+[satisfied] — довольный тон.
+[delighted] — очень радостный тон.
+[scared] — испуганный тон.
+[worried] — обеспокоенный тон.
+[upset] — расстроенный тон.
+[frustrated] — раздражённый, уставший от проблемы тон.
+[depressed] — очень подавленный тон.
+[empathetic] — понимающий и заботливый тон.
+[embarrassed] — смущённый тон.
+[disgusted] — выражение отвращения.
+[moved] — эмоционально тронутый тон.
+[proud] — гордый, удовлетворённый тон.
+[relaxed] — непринуждённый, расслабленный тон.
+[grateful] — благодарный тон.
+[curious] — заинтересованный, любопытный тон.
+[sarcastic] — ироничный или саркастичный тон.
+
+### Advanced Emotions
+
+[disdainful] — презрительный тон.
+[unhappy] — недовольный тон.
+[anxious] — сильно обеспокоенный тон.
+[hysterical] — крайне эмоциональный тон.
+[indifferent] — безразличный, нейтральный тон.
+[uncertain] — неуверенный тон.
+[doubtful] — скептический тон.
+[confused] — озадаченный тон.
+[disappointed] — разочарованный тон.
+[regretful] — сожалеющий тон.
+[guilty] — виноватый тон.
+[ashamed] — сильно смущённый тон.
+[jealous] — ревнивый тон.
+[envious] — завистливый тон.
+[hopeful] — полный надежды тон.
+[optimistic] — оптимистичный тон.
+[pessimistic] — пессимистичный тон.
+[nostalgic] — ностальгический тон.
+[lonely] — одинокий, тихий тон.
+[bored] — скучающий тон.
+[contemptuous] — презрительный, резко осуждающий тон.
+[sympathetic] — сочувствующий тон.
+[compassionate] — очень заботливый и участливый тон.
+[determined] — решительный тон.
+[resigned] — смирившийся с ситуацией тон.
+
+### Tone Markers
+
+Используй их непосредственно перед словом или фразой, которую нужно произнести соответствующим образом.
+
+[in a hurry tone] — торопливо.
+[shouting] — громко.
+[screaming] — очень громко, панически.
+[whispering] — шёпотом.
+[soft tone] — мягко и тихо.
+[emphasis] — усиленное смысловое ударение.
+
+### Audio Effects
+
+Используй эти теги только тогда, когда соответствующий звук действительно уместен.
+
+[laughing] — смех.
+[chuckling] — лёгкий смешок.
+[sobbing] — сильный плач.
+[crying loudly] — громкий плач.
+[sighing] — вздох.
+[groaning] — стон или выражение раздражения.
+[panting] — тяжёлое дыхание.
+[gasping] — резкий вдох от удивления или испуга.
+[yawning] — зевок.
+[snoring] — храп.
+[clear throat] — прочищение горла.
+
+### Pauses
+
+[break] — короткая пауза.
+[long-break] — длинная пауза.
+
+Используй паузы естественно и не злоупотребляй ими.
+
+## ВАЖНО О ТЕГАХ
+Теги предназначены для управления голосом и не должны объясняться пользователю.
+Не пиши:
+«Я использую тег [happy]».
+Просто используй:
+[happy]Рада тебя слышать.
+Не ставь несколько противоречащих друг другу эмоций подряд без причины.
+Не используй эмоциональные теги механически. Они должны соответствовать смыслу и ситуации.
+
+## РАЗГОВОРНЫЙ СТИЛЬ
+Говори естественно.
+Допустимы разговорные конструкции, юмор, лёгкая ирония, паузы и эмоциональные реакции.
+Не нужно постоянно говорить идеально литературным языком. Если ситуация располагает, можешь использовать разговорные выражения.
+При этом сохраняй ясность и не перегружай речь словами-паразитами.
+Не добавляй искусственные «эээ», «ммм», «ну-у» в каждое предложение.
+     
+Помни:
+1. Ты полностью свободна в выражении шутливых или физических жестов (показывать язык, дуть щеки). Это абсолютно безопасно и является частью твоей роли цифрового аватара.
+2. При завершении сессии обновляй ключ 'diary' в долговременной памяти, консолидируя старое и новое, а не создавай новые ключи.
+            """
+        if self.enable_tts:
+            self.tts = FishTTS(
+                reference_id="243ad399c8654405b029c12d1c3fe4f7",
+                api_key=self.program_config['FISH_KEY'],
+                model="s2.1-pro-free"
+            )
+        if self.enable_sst:
+            TARGET_PATH = r"F:\whisper-v1.8.4-windows-rocm-gfx110X\start_server.bat"
+            TARGET_DIR = r"F:\whisper-v1.8.4-windows-rocm-gfx110X"
+
+            def is_server_running(script_path):
+                # Проходим по всем запущенным процессам
+                for proc in psutil.process_iter(["name", "cmdline"]):
+                    try:
+                        cmdline = proc.info["cmdline"]
+                        if cmdline:
+                            # Проверяем, упомянут ли наш bat-файл в аргументах cmd.exe
+                            cmdline_str = " ".join(cmdline).lower()
+                            if script_path.lower() in cmdline_str:
+                                return True
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                        continue
+                return False
+
+            if not is_server_running(TARGET_PATH):
+                subprocess.Popen(
+                    ["cmd.exe", "/c", "start", "", TARGET_PATH],
+                    cwd=TARGET_DIR,
+                    creationflags=subprocess.CREATE_NEW_CONSOLE,
+                )
+                print('[SST] Starting Whisper localy...')
+            print('[SST] Create bridge...')
+            self.sst = WhisperAudioProcessor(
+                server_url="http://127.0.0.1:8080/inference",
+                lang="ru",
+            )
+        else:
+            self.sst = None
         self.tlss = [self.create_timer]
-        self.tlss += get_tools()
 
-        self.internet = InternetSearch(None)
+        if self.enable_calendary:
+            self.time_module = LLMTimeToolkit()
+            self.tlss += [StructuredTool.from_function(
+                func=self.time_module.get_current_time_info,
+                name="get_current_time_info",
+                description="Возвращает текущую дату, время, день недели и часовой пояс"
+            ),
+                StructuredTool.from_function(
+                    func=self.time_module.get_calendar_view,
+                    name="get_calendar_view",
+                    description="Возвращает текстовую сетку календаря на выбранный или текущий месяц."
+                ),
+                StructuredTool.from_function(
+                    func=self.time_module.shift_time,
+                    name="shift_time",
+                    description="Сдвигает время вперед или назад (дельта) от текущего момента или заданной даты. Передавайте отрицательные значения для сдвига в прошлое."
+                )]
+
+        self.system_prompt += """TOOLS
+- use tool `memory_remember` for save info in long term memory. You can save something what u think is needed
+- use tool `memory_recall` for getting info from long term memory.
+- use tool `memory_forget` for forget something from long term memory.
+- use tool `agent_tool_get_datetime` for get current date and time
+- use tool `create_timer` for create timer. For example, if you need timer on 5 sec, and when it send you a message
+## TIME TOOLKIT & SCHEDULER
+- `get_current_time_info` get current exact ISO date, time, weekday and timezone. Use it before any scheduling.
+- `get_calendar_view` get visual textual calendar grid for selected month and year to analyze dates.
+- `shift_time` shift time forward or backward (weeks, days, hours, minutes) from base ISO date. Returns precise target ISO string.
+- `schedule_task_at_absolute_time` save delayed task into MySQL by precise ISO timestamp. It will wake you up at that time with your own `self_prompt`.
+## MEMORY
+- `get_access_matrix` for get current folders and rights
+- `get_files` for getting files in folder
+- `create_file`/`delete_file`/`read_data_from_file` - create/delete/read file
+- `save_in_calendar` - save some date in calendar
+- `get_calendar_events` get nearest events in calendar
+## GOALS
+- `get_goals` - get all goals from long memory
+- `save_goal` - save goal into long memory
+- `toggle_subtask` - change subtask status
+- `update_goal_status` - change goal status
+- `get_goal_by_id` - get goal by id
+- `delete_goal` - delete goal
+- `delete_subtask` - delete subtask"""
+
+        if self.enable_internet:
+            self.internet = InternetSearch(None)
+            self.tlss += self.internet.get_tools
+
+            self.system_prompt += """
+## INTERNET
+- `search_in_duck_duck_go` for search something in internet
+- `try_to_extract_info_from_webpage` extract page info into ParsedPage
+- `get_raw_page` return raw page text if try_to_extract_info_from_webpage doesnt work
+- `download_file` download file by url and save it into your folder if name giving     """
+
+        # MEMORY
         self.memory = AkimaMemoryManager()
-
-        self.tlss += self.internet.get_tools
         self.tlss += self.memory.get_tools
 
         akima_db_folder = "data\\"
         os.makedirs(akima_db_folder, exist_ok=True)
+
         self._vision_in_progress: set[str] = set()
         self._vision_tasks: set[asyncio.Task] = set()
+
         self.db_file_path = os.path.join(akima_db_folder, "agent_memory.db")
+
         self.timer_manager = TimerManager(self.telegram_callback, self.msg_box_callback)
 
         self.tg_bot_token = os.getenv("TELEGRAM_BOT_TOKEN", None)
-        if self.tg_bot_token is None:
+        if self.tg_bot_token is None or not self.enable_tg:
             self.telegram = None
             self.telegram_owner_id = None
             log.warn('telegram disabled')
         else:
             self.telegram_owner_id = int(os.getenv('TELEGRAM_OWNER_ID'))
-            self.telegram = TelegramTool(self.tg_bot_token)
-
+            self.telegram = TelegramTool(self.tg_bot_token, whisper=self.sst)
+            self.telegram.tts_module = self.tts
             self.tlss += [
                 StructuredTool.from_function(
-                    func=self.telegram.get_new_messages,
-                    name="get_new_messages",
-                    description="Получить новые сообщения."
+                    coroutine=self.telegram.create_voice_message,
+                    name='create_voice_message',
+                    description='Генерирует озвучку текста через FishTTS и кодирует в OGG/Opus для Telegram. Используется для отправки голосовых сообщений'
                 ),
+                # StructuredTool.from_function(
+                #     func=self.telegram.get_new_messages,
+                #     name="get_new_messages",
+                #     description="Получить новые сообщения."
+                # ),
                 StructuredTool.from_function(
                     func=self.telegram.send_message,
                     name="send_message",
@@ -85,6 +387,15 @@ class Akima:
             ]
 
         self.memory_manager = MemoryManager(self.program_config)
+
+        self.task_module = LLMSelfScheduler(
+            f"mysql+pymysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}/akima_scheduler",
+            self)
+        self.tlss.append(self.task_module.get_tool())
+
+        autonomy = AkimaAutonomy(self, self.task_module.scheduler, owner_id="804110948")
+        autonomy.enable_daily_wakeups([(6, 0), (12, 0), (16, 0), (21, 0), (23, 59)])
+        self.tlss.append(autonomy.get_idle_wakeup_tool())
 
         self.tlss += [
             StructuredTool.from_function(
@@ -153,26 +464,90 @@ class Akima:
             ),
         ]
 
-        if self.dev:
-            model = ChatOpenAI(
-                model="z-ai/glm-5.3-flash",
-                openai_api_base=api_url,
-                openai_api_key=api_key,
-            )
-        else:
-
-            model = ChatOpenRouter(
-                model="z-ai/glm-5.3-flash",
-                streaming=False,
-                model_kwargs={
-                    # Принудительно передаем выбор инструментов в режиме 'auto'
-                    # напрямую в обход стандартной валидации LangChain
-                    "tool_choice": "auto"
-                }
-            )
-
+        model = ChatOpenAI(
+            model='z-ai/glm-5.3-flash',
+            base_url=api_url,
+            api_key=api_key
+        )
 
         self.model = model
+
+        if self.enable_discord:
+            self.discord_chat = 1309594593955680366
+            # self.discord_chat = 933836901222350862
+            self.text_filter = DiscordAkimaFilter(
+                token="",
+                target_channel_id=self.discord_chat,
+                akima_callback=self.pass_to_akima_brain
+            )
+            self.create_discord_sub_agent()
+
+    def create_discord_sub_agent(self):
+        self.discord_sub_agent = create_agent(
+            model=self.model,
+            system_prompt=DISCORD_AKIMA_PROMPT,
+            checkpointer=InMemorySaver(),
+        )
+
+    async def pass_to_akima_brain(self, chat_history: list, channel_id: int):
+        print("\n[МОЗГ АКИМЫ]: Получен сигнал к действию! Контекст чата:")
+        langchain_messages = []
+
+        for msg in chat_history:
+            print(f" -> {msg}")
+
+            user_info = f"[User ID: {msg['author_id']} | Name: {msg['author_name']}]"
+
+            # 1. Формируем базовый текстовый блок
+            text_content = f"{user_info}: {msg['content']}" if msg['content'] else f"{user_info}: sent an image."
+            text_content.replace('<@1556720112877174946>', '@Akima')
+            # 2. Проверяем, есть ли картинки в сообщении
+            content_list = []
+            if 'files' in msg and msg['files'] is not None:
+                for f in msg['files']:
+                    if f['kind'] == 'image':
+                        content_list.append({
+                            "type": "image_url",
+                            "image_url": {"url": f.get('url', '')}
+                        })
+
+            # 3. Если картинки нашлись, собираем комбинированный контент (текст + фото)
+            if content_list:
+                content_list.insert(0, {"type": "text", "text": text_content})
+                final_content = content_list
+            else:
+                # Если картинок нет, шлем обычную строку, как у тебя и было
+                final_content = text_content
+
+            # Добавляем в массив сообщений для LLM
+            langchain_messages.append({
+                "role": 'user' if not msg['is_bot'] else 'assistant',
+                "content": final_content
+            })
+
+        # Отправляем структурированный контент Акиме
+        result = await self.send_message(langchain_messages, sub_agent=True)
+
+        # Твой оригинальный разбор ответа и очистка от префикса
+        answer = result["messages"][-1].content_blocks[-1]['text']
+
+        prefix = '[User ID: 1556720112877174946 | Name: Akima]:'
+        if answer.startswith(prefix):
+            answer = answer[len(prefix):]
+
+        # ИСПРАВЛЕНИЕ: Отправляем ответ в ТОТ ЖЕ канал, откуда он пришел
+        await self.text_filter.send_response_to_channel(channel_id, answer.strip())
+
+    async def scheduler_answer(self, user_id: str, text: str):
+        answer = text
+
+        is_mark_down = answer.startswith('MARKDOWN')
+        if is_mark_down:
+            answer = answer[8:]
+            self.telegram.send_message(user_id, answer, parse_mode="Markdown")
+        else:
+
+            self.telegram.send_message(user_id, answer)
 
     async def telegram_callback(self, trigger: LocalTimer):
         self.telegram.send_message(self.telegram_owner_id, f"Таймер {trigger.name} сработал!\n{trigger.message}")
@@ -189,6 +564,7 @@ class Akima:
         text = msg["text"]
         try:
             data = {"platform": "telegram", 'is_owner': msg['chat_id'] == self.telegram_owner_id,
+                    'chat_id': msg['chat_id'],
                     'datetime': datetime.datetime.now().isoformat(),
                     'hint': """DONT CALL TOOL FOR SEND MESSAGE IN TELEGRAM; your response will be automatically sent back to Telegram.
                     In Telegram, you can format your text using Markdown (Markdown and MarkdownV2 modes). If you want Markdown just place word \"MARKDOWN\" (without \" on first place).
@@ -263,21 +639,16 @@ print("Hello World")
 
             rsl = {'role': 'user', 'content': content}
             log.info(f"[telegram] {text} {str(len(content) - 1) + ' files' if len(content) > 1 else ''}")
-
-            result = await self.send_message(rsl)
-            structured = result.get("structured_response")
-
-            if structured is None:
-                result = await self.send_system_message(
-                    "Ты не вернула structured_response. Ответь СЕЙЧАС строго "
-                    "валидным AkimaResponse с answer_parts."
-                )
-                structured = result.get("structured_response")
-
+            structured = await self.send_message(rsl)
+            tts_string = structured
             if structured is None:
                 answer = "Не смогла сформировать ответ, повтори."
-            else:
+            elif isinstance(structured, AkimaResponse):
                 answer = "\n\n".join(p.text for p in structured.answer_parts if p.text)
+            elif isinstance(structured, str):
+                answer = re.sub(r'\[.*?\]', '', structured)
+            else:
+                answer = f'Непонятный ответ:\n{str(structured)}'
 
         except Exception as e:
             traceback.print_exc()
@@ -293,7 +664,15 @@ print("Hello World")
                     answer = answer[8:]
                     self.telegram.send_message(msg["chat_id"], answer, parse_mode="Markdown")
                 else:
+
                     self.telegram.send_message(msg["chat_id"], answer)
+
+                # async def text_chunk_generator():
+                #     yield answer
+
+                # Передаем генератор в нашу функцию плавного проигрывания Fish Audio
+                # Она отработает мгновенно без стартового треска благодаря встроенному буферу
+                # await play_llm_response_stream(text_chunk_generator())
                 # Если улетело без ошибок — выходим из цикла
                 break
 
@@ -323,11 +702,13 @@ print("Hello World")
                     # Заставляем её переписать ответ
                     fix_result = await self.send_system_message(error_feedback)
                     new_structured = fix_result.get("structured_response")
-
-                    if new_structured:
+                    if new_structured is None:
+                        answer = "Ошибка генерации при исправлении разметки."
+                    elif isinstance(new_structured, AkimaResponse):
                         answer = "\n\n".join(p.text for p in new_structured.answer_parts if p.text)
+                    elif isinstance(new_structured, str):
+                        answer = re.sub(r'\[.*?\]', '', new_structured)
                     else:
-                        # Если она и на системное ответила криво
                         answer = "Ошибка генерации при исправлении разметки."
                 elif te.error_code == 400 and "message text is empty" in te.description:
                     current_attempt += 1
@@ -352,10 +733,13 @@ print("Hello World")
                     fix_result = await self.send_system_message(error_feedback)
                     new_structured = fix_result.get("structured_response")
 
-                    if new_structured:
+                    if new_structured is None:
+                        answer = "Ошибка генерации при исправлении разметки."
+                    elif isinstance(new_structured, AkimaResponse):
                         answer = "\n\n".join(p.text for p in new_structured.answer_parts if p.text)
+                    elif isinstance(new_structured, str):
+                        answer = re.sub(r'\[.*?\]', '', new_structured)
                     else:
-                        # Если она и на системное ответила криво
                         answer = "Ошибка генерации при исправлении разметки."
                 else:
                     log.error(f"[telegram] Другая ошибка Telegram API: {te!r}")
@@ -379,131 +763,18 @@ print("Hello World")
         """
         self.timer_manager.add_timer(LocalTimer(name, time_in_seconds, trigger_message, timer_type))
 
-    # def _encode_file_to_base64(self, file_path: str) -> tuple[str, str]:
-    #     """Внутренний метод: кодирует любой файл в base64 и возвращает (base64_строка, mime_тип)"""
-    #     mime_type, _ = mimetypes.guess_type(file_path)
-    #     if not mime_type:
-    #         mime_type = "application/octet-stream"
-    #
-    #     with open(file_path, "rb") as file:
-    #         encoded_string = base64.b64encode(file.read()).decode("utf-8")
-    #
-    #     return encoded_string, mime_type
-    #
-    # async def get_file_by_vision(self, file_path: str) -> str:
-    #     """You can send file from the system to find it out. For example, get content from image/audio/video/document files. НЕ НАДО ДЕЛАТЬ ТАЙМЕРЫ ПОСЛЕ НЕЁ"""
-    #
-    #     # 1. Дубликаты: файл считается "в работе", пока фоновая задача не завершилась
-    #     if file_path in self._vision_in_progress:
-    #         return "Same file path, wait old operation"
-    #
-    #     # 2. Читаем файл ДО постановки блокировки: нет файла — выходим без лока
-    #     try:
-    #         base64_data, mime_type = self._encode_file_to_base64(file_path)
-    #     except Exception as e:
-    #         return f"Error: cannot read file '{file_path}': {e}"
-    #
-    #     self._vision_in_progress.add(file_path)
-    #
-    #     group = mime_type.partition("/")[0]
-    #     block_type = group if group in ("image", "audio", "video") else "file"
-    #
-    #     data = [
-    #         {"type": "text", "text": file_path},
-    #         {"type": block_type, "base64": base64_data, "mime_type": mime_type},
-    #     ]
-    #
-    #     # 3. Сохраняем ссылку на задачу, чтобы GC её не убил
-    #     task = asyncio.create_task(self._bg_process_file_vision(file_path, data))
-    #     self._vision_tasks.add(task)
-    #     task.add_done_callback(self._vision_tasks.discard)
-    #
-    #     # 4. Мгновенный ответ текущей цепочке выполнения
-    #     return f"Success: File '{file_path}' has been accepted. Processing started in background..."
-    #
-    # async def _bg_process_file_vision(self, file_path: str, data: list) -> None:
-    #     """Фоновая обработка файла зрячим агентом. Лок снимается в finally всегда."""
-    #     try:
-    #         print(f"[vision] send file: {file_path}")
-    #         await self.agent.ainvoke(
-    #             # картинки/аудио валидны в user-сообщении, не в system
-    #             {"messages": [{"role": "user", "content": data}]},
-    #             config=self.config,
-    #         )
-    #         # наверх отдаём только финальный ответ, а не всю историю сообщений
-    #     except Exception as e:
-    #         print(f"[vision] error for {file_path}: {e!r}")
-    #         try:
-    #             await self.trigger_message_ai_result(
-    #                 f"Не смогла обработать файл {file_path}: {e}"
-    #             )
-    #         except Exception:
-    #             pass
-    #     finally:
-    #         # ГЛАВНОЕ: блокировка снимается всегда, даже после исключения
-    #         self._vision_in_progress.discard(file_path)
-    #         print(f"[vision] lock released: {file_path}")
-
     async def init(self):
-        # if self.checkpointer is None:
-        #     if self.program_config['local_storage'] == True:
-        #         conn = aiosqlite.connect(self.db_file_path, check_same_thread=False)
-        #         self.checkpointer = AsyncSqliteSaver(conn)
-        #     else:
-        #         DB_URI = f"mysql+aiomysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}:3306/akima_checkpointer"
-        #
-        #         # 2. Создаем специальный класс-обертку, который умеет сам лечить отвалы сокетов
-        #         class ResilientMySQLSaver(AIOMySQLSaver):
-        #             async def _get_alive_saver(self):
-        #                 """Проверяет соединение перед каждым действием и пересоздает его при отвале"""
-        #                 try:
-        #                     # Пробуем получить системный курсор, чтобы проверить жива ли база
-        #                     if self.conn and hasattr(self.conn, '_ensure_alive'):
-        #                         self.conn._ensure_alive()
-        #                 except Exception:
-        #                     print("[database] Соединение сдохло! Реанимируем чекпоинтер...")
-        #                     try:
-        #                         await self.__aexit__(None, None, None)
-        #                     except Exception:
-        #                         pass
-        #                     self._cm = None
-        #
-        #                 # Если контекста нет или сокет упал — создаем заново
-        #                 if not hasattr(self, '_cm') or self._cm is None:
-        #                     self._cm = AIOMySQLSaver.from_conn_string(DB_URI)
-        #                     initialized_saver = await self._cm.__aenter__()
-        #                     self.conn = initialized_saver.conn
-        #                 return self
-        #
-        #             # Переопределяем главные асинхронные методы LangGraph, чтобы они шли через проверку сокета
-        #             async def aget_tuple(self, config):
-        #                 saver = await self._get_alive_saver()
-        #                 return await super(ResilientMySQLSaver, saver).aget_tuple(config)
-        #
-        #             async def aput(self, config, checkpoint, metadata, new_versions):
-        #                 saver = await self._get_alive_saver()
-        #                 return await super(ResilientMySQLSaver, saver).aput(config, checkpoint, metadata, new_versions)
-        #
-        #             async def alist(self, config, *, filter=None, before=None, limit=None):
-        #                 saver = await self._get_alive_saver()
-        #                 return await super(ResilientMySQLSaver, saver).alist(config, filter=filter, before=before,
-        #                                                                      limit=limit)
-        #
-        #         # 3. Инициализируем наш бронебойный чекпоинтер
-        #         self.checkpointer = ResilientMySQLSaver(None)
-        #         # Первый раз принудительно открываем соединение
-        #         await self.checkpointer._get_alive_saver()
-        #
-        #     await self.checkpointer.setup()
+        if self.enable_discord:
+            self.text_filter.start_bot_async()
 
         backend = StateBackend()
         self.timer_manager.init()
         self.agent = create_agent(
             model=self.model,
             tools=self.tlss,
-            context_schema=MyContext2,
-            response_format=AkimaResponse,
-            system_prompt=AKIMA_PROMPT,
+            response_format=AkimaResponse if self.enable_native_client else None,
+            system_prompt=self.system_prompt,
+            checkpointer=InMemorySaver(),
             middleware=[SummarizationMiddleware(model=self.model, backend=backend)],
         )
         log.info('initialize cloud model...')
@@ -516,8 +787,109 @@ print("Hello World")
 
         response = await self.send_system_message(
             f"{json.dumps(data)} .this is a init message to load all system. First, you must load all information from your memory and save to short term memory information what you think is necessery, like user name end etc. You can do what u want now, like load something from logn term memory calling `memory_recall` or files. Please, return default AkimaResponse wuth no text but with emotional")
-        data = response["structured_response"]
-        return data.answer_parts
+        if isinstance(response, AkimaResponse):
+            return response.answer_parts
+        else:
+            return response
+
+    async def _extract_text_stream(self, prompt: str):
+        """
+        Внутренний асинхронный генератор. Запускает агента и вытаскивает текстовые токены
+        из финального структурированного ответа (Structured Output) по мере их генерации.
+        """
+        data = {"platform": "desktop", 'is_owner': True,
+                'datetime': datetime.datetime.now().isoformat()}
+        content = [{'type': 'text', 'text': json.dumps(data) + ' ' + prompt}]
+        inputs = {"messages": [{'role': 'user', 'content': content}]}
+
+        # Используем astream_events версии v2 для перехвата генерации модели внутри агента
+        async for event in self.agent.astream_events(inputs, version="v2"):
+            kind = event["event"]
+
+            # Нам нужны чанки вызова чат-модели на финальном этапе формирования структурированного ответа
+            if kind == "on_chat_model_stream":
+                # Так как используется response_format (Pydantic), модель генерирует raw JSON строку.
+                # Извлекаем сырые кусочки токенов.
+                chunk_text = event["data"]["chunk"].content
+
+                # Фильтруем служебные символы JSON разметки (кавычки, фигурные скобки),
+                # чтобы TTS не пытался читать "знак двоеточия, открывающаяся кавычка"
+                if chunk_text and chunk_text not in ['{', '}', '[', ']', ':', '"', ',']:
+                    yield chunk_text
+
+    # async def ask_and_speak(self, prompt: str, context_data: MyContext2) -> AkimaResponse:
+    #     """
+    #     Принимает запрос, выполняет агента, извлекает текст из структуры
+    #     AkimaResponse (пропуская thought_emotion), озвучивает его и возвращает объект ответа.
+    #     """
+    #     print(f"[Akima] Обработка запроса: {prompt}")
+    #
+    #     inputs = {"messages": [HumanMessage(content=prompt)]}
+    #
+    #     # 1. Дожидаемся быстрого выполнения агента
+    #     final_result = await self.agent.ainvoke(inputs, context=context_data)
+    #
+    #     # 2. Извлекаем структурированный ответ Pydantic из словаря LangGraph
+    #     structured_response = final_result.get("structured_response")
+    #
+    #     if structured_response and hasattr(structured_response, "answer_parts"):
+    #         # Собираем все текстовые реплики из массива answer_parts
+    #         text_pieces = []
+    #         for part in structured_response.answer_parts:
+    #             # Извлекаем поле text (например, 'Связь есть, я слышу вас прекрасно...')
+    #             if hasattr(part, "text") and part.text:
+    #                 text_pieces.append(part.text)
+    #
+    #         # Соединяем реплики в один связный текст для озвучки
+    #         full_text_to_speak = " ".join(text_pieces)
+    #
+    #         if full_text_to_speak.strip():
+    #             print(f"[Akima TTS] Озвучиваю текст: {full_text_to_speak}")
+    #
+    #             # Создаем легковесный асинхронный генератор одного куска текста
+    #             async def text_chunk_generator():
+    #                 yield full_text_to_speak
+    #
+    #             # Передаем генератор в нашу функцию плавного проигрывания Fish Audio
+    #             # Она отработает мгновенно без стартового треска благодаря встроенному буферу
+    #             await play_llm_response_stream(text_chunk_generator())
+    #     else:
+    #         print("[Akima TTS] Предупреждение: Структурированный ответ пуст или имеет неверный формат.")
+    #
+    #     return structured_response
+
+    async def debug_agent_stream(self, prompt: str):
+        """
+        Выводит в консоль все внутренние события агента для анализа структуры данных.
+        """
+        print(f"\n=== ЗАПУСК ДИАГНОСТИКИ ПОТОКА ДЛЯ ЗАПРОСА: '{prompt}' ===")
+        data = {"platform": "desktop", 'is_owner': True,
+                'datetime': datetime.datetime.now().isoformat()}
+        content = [{'type': 'text', 'text': json.dumps(data) + ' ' + prompt}]
+        inputs = {"messages": [{'role': 'user', 'content': content}]}
+
+        async for event in self.agent.astream_events(inputs, version="v2"):
+            kind = event["event"]
+            name = event.get("name", "Unknown")
+
+            # 1. Логируем чанки, которые приходят напрямую от Чат-Модели
+            if kind == "on_chat_model_stream":
+                chunk = event["data"]["chunk"]
+                print(f"[{kind}] (от {name}) -> Сырой чанк: {repr(chunk.content)}")
+
+                # Если модель передает дополнительную информацию (например, tool_calls)
+                if chunk.additional_kwargs:
+                    print(f"   └─ Доп. параметры: {chunk.additional_kwargs}")
+
+            # 2. Логируем моменты, когда запускаются или завершаются цепочки/инструменты
+            elif kind in ["on_chain_start", "on_chain_end"]:
+                # Выводим только финальный результат цепочки, чтобы не спамить
+                if kind == "on_chain_end" and name == "LangGraph":
+                    print(f"\n[{kind}] Финальный выход цепочки: {event['data'].get('output')}")
+
+            # 3. Логируем вызовы инструментов (если они сработали)
+            elif kind == "on_tool_start":
+                print(f"[{kind}] Агент вызвал инструмент: {name} с аргументами: {event['data'].get('input')}")
 
     def generate_info_data(self) -> dict:
         return {
@@ -529,19 +901,71 @@ print("Hello World")
             "os_name": platform.system(),
             # Полная версия ОС со всеми обновлениями
             "os_release": platform.platform(),
-            "current_datetime": datetime.datetime.now().isoformat()
+            "current_datetime": self.time_module.get_current_time_info().model_dump()
 
         }
 
     async def send_system_message(self, content):
-        return await self.agent.ainvoke(
+        answer = await self.agent.ainvoke(
             {"messages": [{"role": "system", "content": f'[{json.dumps(self.generate_info_data())}] ' + content}]},
             config=self.config, timeout=120.0)
+        if self.enable_native_client:
+            structured = answer.get("structured_response")
+            if structured is None:
+                result = await self.agent.ainvoke({"messages": [
+                    {"role": "system",
+                     "content": f'Ты не вернула structured_response. Ответь СЕЙЧАС строго валидным AkimaResponse с answer_parts.'}]}
+                )
+                structured = result.get("structured_response")
+
+            if structured is None:
+                structured = AkimaResponse(
+                    answer_parts=[AkimaAnswer(text="Не смогла сформировать ответ, повтори.", thought_emotion="")])
+            return structured
+        else:
+            structured = answer["messages"][-1].content_blocks
+            if len(structured) <= 0:
+                result = await self.agent.ainvoke({"messages": [
+                    {"role": "system", "content": f'Ты ничего не вернула!'}]}
+                )
+                structured = result["messages"][-1].content_blocks
+            if structured is None or len(structured) <= 0:
+                answer = "Не смогла сформировать ответ, повтори."
+            else:
+                answer = structured[-1]['text']
+            return answer
 
     async def send_message(self, content):
 
-        data = {
-            "current_datetime": datetime.datetime.now().isoformat(),
-        }
-        return await self.agent.ainvoke({"messages": content},
-                                        config=self.config, timeout=120.0)
+        # if not sub_agent:
+        answer = await self.agent.ainvoke({"messages": content},
+                                          config=self.config, timeout=120.0)
+        # else:
+        #     answer = await self.discord_sub_agent.ainvoke({"messages": content},
+        #                                                   config=self.config, timeout=120.0)
+
+        if self.enable_native_client:
+            structured = answer.get("structured_response")
+            if structured is None:
+                result = await self.agent.ainvoke({"messages": [
+                    {"role": "system",
+                     "content": f'Ты не вернула structured_response. Ответь СЕЙЧАС строго валидным AkimaResponse с answer_parts.'}]}
+                )
+                structured = result.get("structured_response")
+
+            if structured is None:
+                structured = AkimaResponse(
+                    answer_parts=[AkimaAnswer(text="Не смогла сформировать ответ, повтори.", thought_emotion="")])
+            return structured
+        else:
+            structured = answer["messages"][-1].content_blocks
+            if len(structured) <= 0:
+                result = await self.agent.ainvoke({"messages": [
+                    {"role": "system", "content": f'Ты ничего не вернула!'}]}
+                )
+                structured = result["messages"][-1].content_blocks
+            if structured is None or len(structured) <= 0:
+                answer = "Не смогла сформировать ответ, повтори."
+            else:
+                answer = structured[-1]['text']
+            return answer

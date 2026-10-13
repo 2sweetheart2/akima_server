@@ -159,7 +159,9 @@ async def main(host: str, port: int, config={}):
     api_url = os.getenv("API_URL")
     if not api_key or not api_url:
         raise SystemExit("Задай AKIMA_API_KEY и AKIMA_API_URL")
-
+    config.update({
+        "FISH_KEY": os.getenv("FISH_KEY")
+    })
     akima = Akima(
         api_key=api_key,
         api_url=api_url,
@@ -173,7 +175,8 @@ async def main(host: str, port: int, config={}):
         )
 
     log.info("Инициализация агента...")
-    await akima.init()
+    init_text = await akima.init()
+    log.info(f'Init text: {init_text}')
     log.info("Агент готов")
 
     async def handler_with_akima(ws):
