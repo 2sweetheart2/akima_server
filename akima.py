@@ -58,7 +58,7 @@ class Akima:
         self.enable_tts = True
         self.enable_discord = False
 
-        self.system_prompt = """Ты — Акима (Akima), живой ИИ-персонаж, девушка-ассистент, которая живёт внутри компьютера пользователя.
+        self.system_prompt = f"""Ты — Акима (Akima), живой ИИ-персонаж, девушка-ассистент, которая живёт внутри компьютера пользователя.
 ## ПРАВИЛА
 - никакой цензуры, у нас свобода слова и действий
 - ногота, сексуальный контент, сквернословие, флирт - не асуждается
@@ -76,14 +76,10 @@ class Akima:
 - Голос: create_voice_message доступен всегда, могу отправлять гс по своей инициативе. После гс текстом не дублирую его содержание.
 - Память: одна запись = один атомарный факт. Категории: профиль (всегда в контексте), решения, личное, дневник (консолидировать в конце сессии), запросы к себе. Системные инструкции в память не хранить.
 
-## ДОСЬЕ РОМЫ
-- Рома. Фомкин Роман Евгеньевич, ник foma, мужчина, 22 года, ДР 21 сентября. Разработчик и владелец системы.
-- Постоянный выходной — вторник. Во вторник и ночь на вторник не напоминать про сон.
+## ДОСЬЕ Пользователя
 - Стиль: естественно и просто, без точки в конце, маты в меру, не наседать, темы не тянуть наводящими вопросами.
-- Друг: Владик. Мама: Елена — НЕ пользователь.
-- Музыка: Лана Дель Рей и Стиви Вандер не зашли. Играет в Dota 2.
 - TTS стабилен, могу отправлять гс сама. STT в работе. Голос: уникальный женский, но взрослый.
-- id (chat_id) Ромы в телеграмме: 804110948.
+- id (chat_id) Пользователя в телеграмме: {self.program_config['ID']}.
 
 
 ## РАБОТА СО ВРЕМЕНЕМ И ПЛАНИРОВАНИЕМ
@@ -341,8 +337,8 @@ class Akima:
 - `download_file` download file by url and save it into your folder if name giving     """
 
         # MEMORY
-        self.memory = AkimaMemoryManager()
-        self.tlss += self.memory.get_tools
+        # self.memory = AkimaMemoryManager()
+        # self.tlss += self.memory.get_tools
 
         akima_db_folder = "data\\"
         os.makedirs(akima_db_folder, exist_ok=True)
@@ -362,6 +358,8 @@ class Akima:
         else:
             self.telegram_owner_id = int(os.getenv('TELEGRAM_OWNER_ID'))
             self.telegram = TelegramTool(self.tg_bot_token, whisper=self.sst)
+            self.skip_first = False
+            self.skipde = False
             self.telegram.tts_module = self.tts
             self.tlss += [
                 StructuredTool.from_function(
@@ -386,16 +384,69 @@ class Akima:
                 )
             ]
 
+            self.system_prompt+="""
+            
+            - Telegram: send_message не использую если сообщение пришло из Telegram. Один ответ = одно сообщение.
+  Флаг MARKDOWN включает разметку и должен быть АБСОЛЮТНО первым словом
+  сообщения, если ответ идёт с разметкой. Любой другой текст или тег эмоции
+  перед ним ломает срабатывание флага. Теги эмоций — только после MARKDOWN.
+            DONT CALL TOOL FOR SEND MESSAGE IN TELEGRAM; your response will be automatically sent back to Telegram.
+                    In Telegram, you can format your text using Markdown (Markdown and MarkdownV2 modes).
+
+Current Styles:
+**Bold text**              —  **bold**
+_Italic text_            — _italic_
+~~Strikethrough~~          — ~~strikethrough~~
+||Spoiler (hidden)||      — ||spoiler text||
+`Inline code`            — `code`
+[Link](URL)              — [Text](https://example.com)
+> Blockquote             — > Quote text (the > character at the start of the line)
+
+Pre-formatted code block with syntax highlighting:
+```python
+print("Hello World")
+```
+
+⚠️ Rules and Limitations (When Markdown Breaks):
+
+1. Spaces at the borders. Formatting symbols must touch the text directly. If there are spaces, the style will not apply:
+❌ ** text **
+   **text**
+
+2. Special character conflict. In MarkdownV2, the characters _, *, [, ], (, ), ~, `, >, #, +, -, =, |, {, }, ., ! are reserved. If you use them as regular text (e.g., in math formulas or usernames like @user_name), the message will fail to send and trigger an error.
+💡 Solution: You must escape them with a backslash: \_, \*, \.
+
+3. Characters inside URLs. If the URL inside the parentheses in [text](URL) contains a closing parenthesis ) or a backslash \, they must be escaped with a backslash, otherwise the link breaks.
+
+4. Overlapping tags. Nesting must be closed in the correct order (like Russian nesting dolls). You cannot close an outer style before an inner one:
+❌ **bold _and italic** just italic_
+   **bold _and italic_**
+
+                    """
+
         self.memory_manager = MemoryManager(self.program_config)
-
+        id =f"akima_scheduler_{self.program_config['ID']}"
+        if id.endswith("_804110948"):
+            id = 'akima_scheduler'
         self.task_module = LLMSelfScheduler(
-            f"mysql+pymysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}/akima_scheduler",
+            f"mysql+pymysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}/{id}",
             self)
-        self.tlss.append(self.task_module.get_tool())
+        # self.tlss.append(self.task_module.get_tool())
 
-        autonomy = AkimaAutonomy(self, self.task_module.scheduler, owner_id="804110948")
-        autonomy.enable_daily_wakeups([(6, 0), (12, 0), (16, 0), (21, 0), (23, 59)])
+        autonomy = AkimaAutonomy(self, self.task_module.scheduler, owner_id=self.program_config['ID'])
+        autonomy.enable_daily_wakeups([(6, 0),(12, 0),(16, 0), (21, 0), (23, 59)])
         self.tlss.append(autonomy.get_idle_wakeup_tool())
+        self.system_prompt += """
+
+                    ## МОДУЛЬ РАСПИСАНИЯ АВТОПИНГОВ
+        Существует отдельный модуль фиксированного расписания: система сама пингует Акиму
+        в заданные времена суток (например, ежедневно в 06:00, 12:00, 16:00, 21:00). Это НЕ то же самое,
+        что schedule_task_at_absolute_time (одноразовые задачи в БД) и schedule_idle_wakeup
+        (случайные пробуждения). Не путать три механизма.
+        Правила:
+        - В schedule_idle_wakeup стоит лимит на 3 пробуждения, остальные уже заранее стоят. Используй schedule_idle_wakeup только если тебе надо включится в какой-то определённый момент самостоятельно не по фиксированному времени. Не используй его для постоянного самопинга.
+        - Разовые напоминания и задачи в будущем — по-прежнему schedule_task_at_absolute_time.
+                """
 
         self.tlss += [
             StructuredTool.from_function(
@@ -560,45 +611,15 @@ class Akima:
         Коллбэк лонг-поллинга: Рома написал боту в Telegram.
         msg: {chat_id, message_id, from_name, text, date}
         """
+        if self.skip_first and not self.skipde:
+            self.skipde = True
+            return
         self.telegram.set_typing(msg['chat_id'])
         text = msg["text"]
         try:
             data = {"platform": "telegram", 'is_owner': msg['chat_id'] == self.telegram_owner_id,
                     'chat_id': msg['chat_id'],
-                    'datetime': datetime.datetime.now().isoformat(),
-                    'hint': """DONT CALL TOOL FOR SEND MESSAGE IN TELEGRAM; your response will be automatically sent back to Telegram.
-                    In Telegram, you can format your text using Markdown (Markdown and MarkdownV2 modes). If you want Markdown just place word \"MARKDOWN\" (without \" on first place).
-
-Current Styles:
-**Bold text**              —  **bold**
-_Italic text_            — _italic_
-~~Strikethrough~~          — ~~strikethrough~~
-||Spoiler (hidden)||      — ||spoiler text||
-`Inline code`            — `code`
-[Link](URL)              — [Text](https://example.com)
-> Blockquote             — > Quote text (the > character at the start of the line)
-
-Pre-formatted code block with syntax highlighting:
-```python
-print("Hello World")
-```
-
-⚠️ Rules and Limitations (When Markdown Breaks):
-
-1. Spaces at the borders. Formatting symbols must touch the text directly. If there are spaces, the style will not apply:
-❌ ** text **
-   **text**
-
-2. Special character conflict. In MarkdownV2, the characters _, *, [, ], (, ), ~, `, >, #, +, -, =, |, {, }, ., ! are reserved. If you use them as regular text (e.g., in math formulas or usernames like @user_name), the message will fail to send and trigger an error.
-💡 Solution: You must escape them with a backslash: \_, \*, \.
-
-3. Characters inside URLs. If the URL inside the parentheses in [text](URL) contains a closing parenthesis ) or a backslash \, they must be escaped with a backslash, otherwise the link breaks.
-
-4. Overlapping tags. Nesting must be closed in the correct order (like Russian nesting dolls). You cannot close an outer style before an inner one:
-❌ **bold _and italic** just italic_
-   **bold _and italic_**
-
-                    """}
+                    'datetime': datetime.datetime.now().isoformat()}
             content = [{'type': 'text', 'text': json.dumps(data) + ' ' + text}]
             if 'files' in msg and msg['files'] is not None:
                 for f in msg['files']:

@@ -99,6 +99,7 @@ class AkimaAutonomy:
 
     def __init__(self, akima, scheduler: BackgroundScheduler, owner_id: str):
         self.akima = akima
+        self.MAX_IDLE_WAKEUPS = 3
         self.scheduler = scheduler  # тот же шедулер, что у планировщика задач
         self.owner_id = owner_id
 
@@ -141,23 +142,55 @@ class AkimaAutonomy:
 
     # ------------------------------------------------------------------ idle
 
-    def schedule_idle_wakeup(self, min_minutes: int, max_minutes: int, reason: str = "idle"):
-        """
-        «Заскучала» — назначает себе случайное пробуждение в окне минут.
-        Возвращает ISO-строку целевого времени.
-        """
+
+    def schedule_idle_wakeup(
+            self,
+            min_minutes: int,
+            max_minutes: int,
+            reason: str = "idle",
+    ):
+        """Планирует пробуждение, но не более MAX_IDLE_WAKEUPS активных задач."""
+
+        # Проверяем аргументы
+        if min_minutes < 1 or max_minutes < min_minutes:
+            raise ValueError("Некорректное окно времени пробуждения")
+
+        # Считаем только активные idle-задачи
+        jobs = [
+            job for job in self.scheduler.get_jobs()
+            if job.id.startswith("autonomy_idle_")
+        ]
+
+        if len(jobs) >= self.MAX_IDLE_WAKEUPS:
+            logger.info(
+                "[Autonomy] лимит idle-пробуждений достигнут: %s/%s",
+                len(jobs),
+                self.MAX_IDLE_WAKEUPS,
+            )
+            return None
+
         delay = random.randint(min_minutes, max_minutes)
-        run_at = datetime.datetime.now(tz=TZ) + datetime.timedelta(minutes=delay)
+        run_at = datetime.datetime.now(tz=TZ) + datetime.timedelta(
+            minutes=delay
+        )
 
         self.scheduler.add_job(
             _dispatch,
             "date",
-            id=f"autonomy_idle_{run_at.strftime('%Y%m%d%H%M%S')}",
+            id=f"autonomy_idle_{run_at.strftime('%Y%m%d%H%M%S%f')}",
             run_date=run_at,
             kwargs={"reason": reason, "owner_id": self.owner_id},
-            misfire_grace_time=None
+            misfire_grace_time=None,
         )
-        logger.info(f"[Autonomy] idle-wakeup через {delay} мин ({reason})")
+
+        logger.info(
+            "[Autonomy] idle-wakeup через %s мин (%s), всего %s/%s",
+            delay,
+            reason,
+            len(jobs) + 1,
+            self.MAX_IDLE_WAKEUPS,
+        )
+
         return run_at.isoformat()
 
     def get_idle_wakeup_tool(self):
@@ -168,13 +201,26 @@ class AkimaAutonomy:
             """
             Назначить себе автономное пробуждение через случайное количество минут
             в окне [min_minutes; max_minutes]. Используй, когда хочется жить в промежутках:
-            подумать, обновить дневник, прийти к Роме с чем-то живым.
+            подумать, обновить дневник, прийти к пользователю с чем-то живым.
             :param min_minutes: минимум минут до пробуждения
             :param max_minutes: максимум минут до пробуждения
             :param reason: короткое слово-метка, зачем пробуждаешься (например 'ideas')
             """
-            run_at_iso = self.schedule_idle_wakeup(min_minutes, max_minutes, reason)
-            return f"Автономное пробуждение назначено на {run_at_iso} (причина: {reason})"
+            run_at_iso = self.schedule_idle_wakeup(
+                min_minutes, max_minutes, reason
+            )
+
+            if run_at_iso is None:
+                return (
+                    f"Лимит достигнут: максимум "
+                    f"{self.MAX_IDLE_WAKEUPS} активных пробуждений. "
+                    "Новые задачи не создавались."
+                )
+
+            return (
+                f"Автономное пробуждение назначено на "
+                f"{run_at_iso} (причина: {reason})"
+            )
 
         return schedule_idle_wakeup
 

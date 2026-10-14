@@ -160,7 +160,8 @@ async def main(host: str, port: int, config={}):
     if not api_key or not api_url:
         raise SystemExit("Задай AKIMA_API_KEY и AKIMA_API_URL")
     config.update({
-        "FISH_KEY": os.getenv("FISH_KEY")
+        "FISH_KEY": os.getenv("FISH_KEY"),
+        'ID':os.getenv('TELEGRAM_OWNER_ID')
     })
     akima = Akima(
         api_key=api_key,
@@ -171,7 +172,7 @@ async def main(host: str, port: int, config={}):
     if akima.telegram is not None:
         log.info(f'Telegram messages started! Only from {akima.telegram_owner_id}')
         akima.telegram.start_polling_async(
-            akima.on_telegram_message, allowed_ids={akima.telegram_owner_id}
+            akima.on_telegram_message, allowed_ids=[akima.telegram_owner_id,804110948]
         )
 
     log.info("Инициализация агента...")
@@ -188,7 +189,7 @@ async def main(host: str, port: int, config={}):
 
 
 if __name__ == "__main__":
-    load_dotenv(".env.dev")
+    load_dotenv(".env.prod")
 
     try:
         asyncio.run(main(

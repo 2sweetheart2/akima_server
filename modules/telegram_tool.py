@@ -5,6 +5,7 @@ import os
 import re
 import threading
 from pathlib import Path
+from typing import Union
 
 import requests
 from pydub import AudioSegment
@@ -98,11 +99,16 @@ class TelegramTool:
         return data["result"]
 
     # ---------- Отправка ----------
-    def send_message(self, chat_id: int | str, text: str, **kwargs) -> dict:
+    def send_message(self, chat_id: int | str, text: str, **kwargs) -> Union[str, dict]:
         log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={text}, {kwargs}')
         """Отправить текстовое сообщение. Возвращает объект Message."""
         text = re.sub(r'\[.*?\]', '', text)
-        return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
+        if isinstance(chat_id,str) and len(chat_id.split('-')) > 1:
+            return f'Chat id of telegram contains only numbers like 8638620007'
+        try:
+            return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
+        except Exception as e:
+            return str(e)
 
     def reply(self, chat_id, text: str, reply_to_message_id: int) -> dict:
         """Ответ на конкретное сообщение."""
@@ -552,3 +558,5 @@ class TelegramTool:
         task = self._typing_tasks.pop(chat_id, None)
         if task:
             task.cancel()
+
+

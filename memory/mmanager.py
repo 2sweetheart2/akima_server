@@ -205,12 +205,15 @@ class MySQLStorage:
         self._init_db()
 
     def _connect(self):
+        id =f"akima_checkpointer_{self.config['ID']}"
+        if id.endswith("_804110948"):
+            id = 'akima_checkpointer'
         return pymysql.connect(
             host=self.config['bd_ip'],
             port=3306,
             user=self.config['bd_user'],
             password=self.config['bd_password'],
-            database="akima_checkpointer",
+            database=id,
             autocommit=True
         )
 
