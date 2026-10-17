@@ -4,6 +4,7 @@ import mimetypes
 import os
 import re
 import threading
+import traceback
 from pathlib import Path
 from typing import Union
 
@@ -206,6 +207,8 @@ class TelegramTool:
         try:
             return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
         except Exception as e:
+            log.warning("[TELEGRAM]")
+            traceback.print_exc()
             return str(e)
 
     def reply(self, chat_id, text: str, reply_to_message_id: int) -> dict:
