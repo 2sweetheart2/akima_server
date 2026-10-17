@@ -161,7 +161,8 @@ async def main(host: str, port: int, config={}):
         raise SystemExit("Задай AKIMA_API_KEY и AKIMA_API_URL")
     config.update({
         "FISH_KEY": os.getenv("FISH_KEY"),
-        'ID':os.getenv('TELEGRAM_OWNER_ID')
+        'ID':os.getenv('TELEGRAM_OWNER_ID'),
+        'OPEN_WEATHER':os.getenv("OPEN_WEATHER")
     })
     akima = Akima(
         api_key=api_key,

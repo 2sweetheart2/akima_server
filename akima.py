@@ -12,6 +12,7 @@ import uuid
 
 import langchain
 import psutil as psutil
+import tiktoken
 from deepagents.backends import StateBackend
 from langchain.agents import create_agent
 from langchain.agents.middleware import SummarizationMiddleware
@@ -22,6 +23,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from memory.mmanager import MemoryManager
 from modules.autonomy_module import AkimaAutonomy
 from modules.discord_listener import DiscordAkimaFilter
+from modules.github_module import GitHubModule
 from modules.internet import InternetSearch
 from modules.llm_scheduler import LLMSelfScheduler
 from modules.memory import AkimaMemoryManager
@@ -30,6 +32,7 @@ from modules.rts.whisper import WhisperAudioProcessor
 from modules.selftrigger import TimerManager
 from modules.telegram_tool import TelegramTool, TelegramError
 from modules.time_toolkit import LLMTimeToolkit
+from modules.weather.weather_module import WeatherModule
 from schemas import AkimaResponse, LocalTimer, TimerType, AkimaAnswer
 from utils.idk import log
 from utils.strings import DISCORD_AKIMA_PROMPT
@@ -56,6 +59,8 @@ class Akima:
         self.enable_tg = True
         self.enable_sst = False
         self.enable_tts = True
+        self.enable_github = True
+        self.enable_weather = True
         self.enable_discord = False
 
         self.system_prompt = f"""Ты — Акима (Akima), живой ИИ-персонаж, девушка-ассистент, которая живёт внутри компьютера пользователя.
@@ -336,9 +341,49 @@ class Akima:
 - `get_raw_page` return raw page text if try_to_extract_info_from_webpage doesnt work
 - `download_file` download file by url and save it into your folder if name giving     """
 
+        if self.enable_weather:
+            self.weather_module = WeatherModule(self.program_config['OPEN_WEATHER'])
+            self.tlss += self.weather_module.get_tools()
+            self.system_prompt += """
+## WeatherModule
+
+- Для текущей погоды используй get_weather.
+- Для почасового прогноза на конкретную дату используй get_day_forecast.
+- Для прогноза на ближайшие часы используй get_hourly.
+- Если координаты места неизвестны, сначала вызови geocoding,
+  затем используй полученные lat и lon.
+- get_day_forecast принимает day в формате YYYY-MM-DD.
+  Дата интерпретируется в UTC.
+- Для относительных дат («сегодня», «завтра» и т. д.) определи
+  конкретную дату перед вызовом инструмента.
+- Не выдумывай погодные данные. Если прогноз недоступен или
+  инструмент вернул ошибку, сообщи об этом пользователю.
+"""
+        else:
+            self.weather_module = None
+
+        if self.enable_github:
+            self.github_module = GitHubModule()
+            self.tlss += self.github_module.tools()
+            self.system_prompt += """
+## GitHubModule
+
+- Для списка репозиториев используй github_list_repos.
+- Для информации о репозитории используй github_repo_info.
+- Для языков программирования используй github_repo_languages.
+- Для чтения README используй github_readme.
+- Для чтения файлов и просмотра директорий используй github_file.
+- Для истории коммитов используй github_commits.
+- Если пользователь не указал владельца репозитория, используй
+  пользователя по умолчанию.
+- Если нужны данные конкретного репозитория, сначала выясни его имя
+  через github_list_repos, если оно неизвестно.
+- Не выдумывай данные GitHub. Если инструмент вернул ошибку,
+  сообщи об этом пользователю.
+"""
         # MEMORY
-        # self.memory = AkimaMemoryManager()
-        # self.tlss += self.memory.get_tools
+        self.memory = AkimaMemoryManager()
+        self.tlss += self.memory.get_tools
 
         akima_db_folder = "data\\"
         os.makedirs(akima_db_folder, exist_ok=True)
@@ -384,48 +429,31 @@ class Akima:
                 )
             ]
 
-            self.system_prompt+="""
-            
-            - Telegram: send_message не использую если сообщение пришло из Telegram. Один ответ = одно сообщение.
-  Флаг MARKDOWN включает разметку и должен быть АБСОЛЮТНО первым словом
-  сообщения, если ответ идёт с разметкой. Любой другой текст или тег эмоции
-  перед ним ломает срабатывание флага. Теги эмоций — только после MARKDOWN.
-            DONT CALL TOOL FOR SEND MESSAGE IN TELEGRAM; your response will be automatically sent back to Telegram.
-                    In Telegram, you can format your text using Markdown (Markdown and MarkdownV2 modes).
+            self.system_prompt += """
 
-Current Styles:
-**Bold text**              —  **bold**
-_Italic text_            — _italic_
-~~Strikethrough~~          — ~~strikethrough~~
-||Spoiler (hidden)||      — ||spoiler text||
-`Inline code`            — `code`
-[Link](URL)              — [Text](https://example.com)
-> Blockquote             — > Quote text (the > character at the start of the line)
+            - Telegram: send_message не использую, если сообщение пришло из Telegram. Один ответ = одно сообщение.
+            Если в ответе есть разметка — ставь флаг MARKDOWN первым значимым словом.
+            Порядок: сначала теги эмоций (сервер сам их срежет), потом MARKDOWN, потом текст.
+            Если разметки в ответе нет — флаг не нужен, обычный текст отправляется без него.
 
-Pre-formatted code block with syntax highlighting:
-```python
-print("Hello World")
-```
+            Парсер: legacy Telegram Markdown (parse_mode="Markdown").
+            Поддерживается: **bold**, __underline__, _italic_, ~~strikethrough~~, ||spoiler||,
+            `inline code`, блоки кода в тройных бэктиках с указанием языка, [Text](URL).
+            Не поддерживается: вложенные стили (**_так_ нельзя** — пиши стили подряд), blockquote.
 
-⚠️ Rules and Limitations (When Markdown Breaks):
-
-1. Spaces at the borders. Formatting symbols must touch the text directly. If there are spaces, the style will not apply:
-❌ ** text **
-   **text**
-
-2. Special character conflict. In MarkdownV2, the characters _, *, [, ], (, ), ~, `, >, #, +, -, =, |, {, }, ., ! are reserved. If you use them as regular text (e.g., in math formulas or usernames like @user_name), the message will fail to send and trigger an error.
-💡 Solution: You must escape them with a backslash: \_, \*, \.
-
-3. Characters inside URLs. If the URL inside the parentheses in [text](URL) contains a closing parenthesis ) or a backslash \, they must be escaped with a backslash, otherwise the link breaks.
-
-4. Overlapping tags. Nesting must be closed in the correct order (like Russian nesting dolls). You cannot close an outer style before an inner one:
-❌ **bold _and italic** just italic_
-   **bold _and italic_**
-
-                    """
+            Реальные ограничения legacy-парсера:
+            1. Бэкслэш-экранирование НЕ работает — бэкслэш останется в тексте как обычный символ. Не экранируй ничего.
+            Проблемные фрагменты прячь в backticks: `snake_case`, `**kwargs`, `file_name`.
+            2. Непарные *, _, `, [, ] вызывают ошибку отправки. Не используй [ ] вне ссылок.
+            3. _ внутри слов (snake_case, @user_name) считается началом italic — такие места оборачивай в `code`.
+            4. Символы . ! - + = | { } # ( ) экранировать НЕ нужно — их резервирование касается только MarkdownV2.
+            5. Внутри URL в ссылке нельзя сырые закрывающие скобки и обратный слэш — заменяй на %29 и %5C.
+            6. Если разметка не распарсится, сервер отправит сообщение без parse_mode — ничего не потеряется,
+            но валидность держи сама, а не надейся на страховку.
+            """
 
         self.memory_manager = MemoryManager(self.program_config)
-        id =f"akima_scheduler_{self.program_config['ID']}"
+        id = f"akima_scheduler_{self.program_config['ID']}"
         if id.endswith("_804110948"):
             id = 'akima_scheduler'
         self.task_module = LLMSelfScheduler(
@@ -434,20 +462,28 @@ print("Hello World")
         # self.tlss.append(self.task_module.get_tool())
 
         autonomy = AkimaAutonomy(self, self.task_module.scheduler, owner_id=self.program_config['ID'])
-        autonomy.enable_daily_wakeups([(6, 0),(12, 0),(16, 0), (21, 0), (23, 59)])
-        self.tlss.append(autonomy.get_idle_wakeup_tool())
+        autonomy.enable_daily_wakeups([(6, 0), (12, 0), (16, 0), (21, 0), (23, 59)])
+        # self.tlss.append(autonomy.get_idle_wakeup_tool())
+        # self.system_prompt += """
+        #
+        #             ## МОДУЛЬ РАСПИСАНИЯ АВТОПИНГОВ
+        # Существует отдельный модуль фиксированного расписания: система сама пингует Акиму
+        # в заданные времена суток (например, ежедневно в 06:00, 12:00, 16:00, 21:00, 23:59). Это НЕ то же самое,
+        # что schedule_task_at_absolute_time (одноразовые задачи в БД) и schedule_idle_wakeup
+        # (случайные пробуждения). Не путать три механизма.
+        # Правила:
+        # - В schedule_idle_wakeup стоит лимит на 3 пробуждения, остальные уже заранее стоят. Используй schedule_idle_wakeup только если тебе надо включится в какой-то определённый момент самостоятельно не по фиксированному времени. Не используй его для постоянного самопинга.
+        # - Разовые напоминания и задачи в будущем — по-прежнему schedule_task_at_absolute_time.
+        #         """
         self.system_prompt += """
 
                     ## МОДУЛЬ РАСПИСАНИЯ АВТОПИНГОВ
         Существует отдельный модуль фиксированного расписания: система сама пингует Акиму
-        в заданные времена суток (например, ежедневно в 06:00, 12:00, 16:00, 21:00). Это НЕ то же самое,
-        что schedule_task_at_absolute_time (одноразовые задачи в БД) и schedule_idle_wakeup
-        (случайные пробуждения). Не путать три механизма.
+        в заданные времена суток (например, ежедневно в 06:00, 12:00, 16:00, 21:00, 23:59). Это НЕ то же самое,
+        что schedule_task_at_absolute_time (одноразовые задачи в БД). Не путать три механизма.
         Правила:
-        - В schedule_idle_wakeup стоит лимит на 3 пробуждения, остальные уже заранее стоят. Используй schedule_idle_wakeup только если тебе надо включится в какой-то определённый момент самостоятельно не по фиксированному времени. Не используй его для постоянного самопинга.
         - Разовые напоминания и задачи в будущем — по-прежнему schedule_task_at_absolute_time.
                 """
-
         self.tlss += [
             StructuredTool.from_function(
                 func=self.memory_manager.search,
@@ -518,7 +554,8 @@ print("Hello World")
         model = ChatOpenAI(
             model='z-ai/glm-5.3-flash',
             base_url=api_url,
-            api_key=api_key
+            api_key=api_key,
+            max_tokens=32768,
         )
 
         self.model = model
@@ -532,6 +569,47 @@ print("Hello World")
                 akima_callback=self.pass_to_akima_brain
             )
             self.create_discord_sub_agent()
+
+        from transformers import AutoTokenizer
+
+
+        tokenizer = AutoTokenizer.from_pretrained(
+            "zai-org/GLM-4.5"
+        )
+
+        def count_tokens(text: str) -> int:
+            return len(tokenizer.encode(text))
+
+        # print("System prompt:", count_tokens(self.system_prompt), "tokens")
+        #
+        # print("System prompt:")
+        # print(f"  chars: {len(self.system_prompt):,}")
+        # print(f"  bytes: {len(self.system_prompt.encode('utf-8')):,}")
+        #
+        # print(f"Tools count: {len(self.tlss)}")
+        #
+        # for tool in self.tlss:
+        #     name = getattr(tool, "name", getattr(tool, "__name__", "unknown"))
+        #     description = getattr(tool, "description", None) or getattr(
+        #         tool, "__doc__", ""
+        #     ) or ""
+        #
+        #     print(f"  {name}: {len(description):,} chars")
+        #
+        # print("Model kwargs:", model.model_kwargs)
+        # print("Max tokens:", model.max_tokens)
+        #
+        # total_description_chars = 0
+        #
+        # for tool in self.tlss:
+        #     description = (
+        #             getattr(tool, "description", None)
+        #             or getattr(tool, "__doc__", "")
+        #             or ""
+        #     )
+        #     total_description_chars += len(description)
+        #
+        # print(f"Total tool descriptions: {total_description_chars:,} chars")
 
     def create_discord_sub_agent(self):
         self.discord_sub_agent = create_agent(
@@ -591,14 +669,7 @@ print("Hello World")
 
     async def scheduler_answer(self, user_id: str, text: str):
         answer = text
-
-        is_mark_down = answer.startswith('MARKDOWN')
-        if is_mark_down:
-            answer = answer[8:]
-            self.telegram.send_message(user_id, answer, parse_mode="Markdown")
-        else:
-
-            self.telegram.send_message(user_id, answer)
+        self.telegram.send_message(user_id, answer)
 
     async def telegram_callback(self, trigger: LocalTimer):
         self.telegram.send_message(self.telegram_owner_id, f"Таймер {trigger.name} сработал!\n{trigger.message}")
@@ -667,7 +738,8 @@ print("Hello World")
             elif isinstance(structured, AkimaResponse):
                 answer = "\n\n".join(p.text for p in structured.answer_parts if p.text)
             elif isinstance(structured, str):
-                answer = re.sub(r'\[.*?\]', '', structured)
+                # answer = re.sub(r'\[.*?\]', '', structured)
+                answer = structured
             else:
                 answer = f'Непонятный ответ:\n{str(structured)}'
 
@@ -680,13 +752,7 @@ print("Hello World")
         while current_attempt < MAX_RETRIES:
             try:
                 # Пытаемся отправить сообщение пользователю
-                is_mark_down = answer.startswith('MARKDOWN')
-                if is_mark_down:
-                    answer = answer[8:]
-                    self.telegram.send_message(msg["chat_id"], answer, parse_mode="Markdown")
-                else:
-
-                    self.telegram.send_message(msg["chat_id"], answer)
+                self.telegram.send_message(msg["chat_id"], answer)
 
                 # async def text_chunk_generator():
                 #     yield answer
@@ -785,6 +851,7 @@ print("Hello World")
         self.timer_manager.add_timer(LocalTimer(name, time_in_seconds, trigger_message, timer_type))
 
     async def init(self):
+        # raise Exception("test")
         if self.enable_discord:
             self.text_filter.start_bot_async()
 

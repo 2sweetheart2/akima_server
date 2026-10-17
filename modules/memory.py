@@ -13,11 +13,11 @@ class AkimaMemoryManager:
         os.makedirs(self.akima_folder, exist_ok=True)
 
         self._allowed_folders: Dict[str, Dict[str, bool]] = {
-            os.path.abspath(".\\model\\"): {
-                "read": True,
-                "write": True,
-                "delete": True
-            },
+            # os.path.abspath(".\\model\\"): {
+            #     "read": True,
+            #     "write": True,
+            #     "delete": True
+            # },
             str(os.path.abspath(".")): {
                 "read": True,
                 "write": False,

@@ -19,6 +19,61 @@ LONG_POLL_TIMEOUT = 25  # сек, держим соединение открыт
 CHUNK_SIZE = 1 << 16
 
 
+import re
+
+# Теги-паузы: заменяются на знаки препинания
+PAUSE_TAGS = {
+    "break": ", ",
+    "long-break": ". ",
+}
+
+# Все реальные теги (эмоции, тоны, аудиоэффекты) — просто удаляются
+TTS_TAGS = [
+    # basic emotions
+    "happy", "sad", "angry", "excited", "calm", "nervous", "confident",
+    "surprised", "delighted", "scared", "worried", "upset", "frustrated",
+    "depressed", "empathetic", "embarrassed", "disgusted", "moved", "proud",
+    "relaxed", "grateful", "curious", "sarcastic",
+    # advanced emotions
+    "disdainful", "unhappy", "anxious", "hysterical", "indifferent",
+    "uncertain", "doubtful", "confused", "disappointed", "regretful",
+    "guilty", "ashamed", "jealous", "envious", "hopeful", "optimistic",
+    "pessimistic", "nostalgic", "lonely", "bored", "contemptuous",
+    "sympathetic", "compassionate", "determined", "resigned",
+    # tone markers
+    "in a hurry tone", "shouting", "screaming", "whispering", "soft tone",
+    "emphasis",
+    # audio effects
+    "laughing", "chuckling", "sobbing", "crying loudly", "sighing",
+    "groaning", "panting", "gasping", "yawning", "snoring", "clear throat",
+]
+
+# единый паттерн: сортируем по длине, чтобы long-break не конфликтовал с break
+_ALL = sorted(set(TTS_TAGS) | set(PAUSE_TAGS), key=len, reverse=True)
+_TAG_RE = re.compile(
+    r"\[(" + "|".join(re.escape(t) for t in _ALL) + r")\]",
+    re.IGNORECASE,
+)
+
+
+
+
+def sanitize_tts_tags(text: str) -> str:
+    """Чистит TTS-теги из текста, не трогая markdown и обычные скобки."""
+    def _repl(m: re.Match) -> str:
+        return PAUSE_TAGS.get(m.group(1).lower(), "")
+
+    text = _TAG_RE.sub(_repl, text)
+
+    # подчистка стыков: "слово ,слово" -> "слово, слово"
+    text = re.sub(r"\s+([,.!?;:])", r"\1", text)          # пробел перед знаком
+    text = re.sub(r"([,.!?;:])(?=[^\W\d_])", r"\1 ", text)  # нет пробела после знака
+    text = re.sub(r"^[\s,.!?;:]+", "", text)               # пунктуация в начале
+    text = re.sub(r"[ \t]{2,}", " ", text)                 # двойные пробелы
+    return text.strip()
+
+
+
 def classify(msg: dict) -> tuple[str | None, str, str | None, int | None]:
     """
     Возвращает (kind, file_id, file_name, file_size) из сообщения,
@@ -68,6 +123,44 @@ class TelegramError(Exception):
         self.error_code = error_code
         self.raw_data = raw_data
 
+_FLAG_RE = re.compile(r"^MARKDOWN\b[\s:]*", re.IGNORECASE)
+
+_MD_SURE_RE = re.compile(
+    r"```|`[^`]+`"
+    r"|\*\*[^*]+\*\*|__[^_]+__"
+    r"|~~[^~]+~~|\|\|[^|]+\|\|"
+    r"|\[[^\]]+\]\([^)]+\)"
+)
+_MD_LOOSE = set("`*_~|[")
+
+
+def has_markdown(text: str) -> bool:
+    if _MD_SURE_RE.search(text):
+        return True
+    return any(c in _MD_LOOSE for c in text)
+
+
+def normalize_answer(raw: str) -> tuple[str, bool]:
+    """Приводит ответ модели к (текст, нужен_ли_markdown)."""
+    text = (raw or "").strip()
+
+    # 1) срезаем ведущие TTS-теги, чтобы они не мешали флагу:
+    #    "[confident]MARKDOWN текст" -> "MARKDOWN текст"
+    while True:
+        m = _TAG_RE.match(text)          # match = только начало строки
+        if not m:
+            break
+        text = text[m.end():].lstrip()
+
+    # 2) сам флаг: MARKDOWN / markdown / "MARKDOWN:" — все варианты
+    md = False
+    m = _FLAG_RE.match(text)
+    if m:
+        md = True
+        text = text[m.end():].lstrip()
+
+    return text, md
+
 
 class TelegramTool:
     def __init__(self, token: str, transcriber=None, whisper: WhisperAudioProcessor = None,
@@ -102,7 +195,12 @@ class TelegramTool:
     def send_message(self, chat_id: int | str, text: str, **kwargs) -> Union[str, dict]:
         log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={text}, {kwargs}')
         """Отправить текстовое сообщение. Возвращает объект Message."""
-        text = re.sub(r'\[.*?\]', '', text)
+        text = sanitize_tts_tags(text)
+        text, md = normalize_answer(text)
+        if not md:
+            md = has_markdown(text)
+        if md:
+            kwargs.update({'parse_mode':'Markdown'})
         if isinstance(chat_id,str) and len(chat_id.split('-')) > 1:
             return f'Chat id of telegram contains only numbers like 8638620007'
         try:
