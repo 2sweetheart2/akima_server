@@ -12,7 +12,6 @@ import uuid
 
 import langchain
 import psutil as psutil
-import tiktoken
 from deepagents.backends import StateBackend
 from langchain.agents import create_agent
 from langchain.agents.middleware import SummarizationMiddleware
@@ -570,15 +569,14 @@ class Akima:
             )
             self.create_discord_sub_agent()
 
-        from transformers import AutoTokenizer
-
-
-        tokenizer = AutoTokenizer.from_pretrained(
-            "zai-org/GLM-4.5"
-        )
-
-        def count_tokens(text: str) -> int:
-            return len(tokenizer.encode(text))
+        # from transformers import AutoTokenizer
+        #
+        # tokenizer = AutoTokenizer.from_pretrained(
+        #     "zai-org/GLM-4.5"
+        # )
+        #
+        # def count_tokens(text: str) -> int:
+        #     return len(tokenizer.encode(text))
 
         # print("System prompt:", count_tokens(self.system_prompt), "tokens")
         #
