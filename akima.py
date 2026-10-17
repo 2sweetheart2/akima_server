@@ -362,7 +362,7 @@ class Akima:
             self.weather_module = None
 
         if self.enable_github:
-            self.github_module = GitHubModule()
+            self.github_module = GitHubModule(token=self.program_config['GITHUB_TOKEN'])
             self.tlss += self.github_module.tools()
             self.system_prompt += """
 ## GitHubModule

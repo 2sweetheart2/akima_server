@@ -162,7 +162,8 @@ async def main(host: str, port: int, config={}):
     config.update({
         "FISH_KEY": os.getenv("FISH_KEY"),
         'ID':os.getenv('TELEGRAM_OWNER_ID'),
-        'OPEN_WEATHER':os.getenv("OPEN_WEATHER")
+        'OPEN_WEATHER':os.getenv("OPEN_WEATHER"),
+        'GITHUB_TOKEN':os.getenv("GITHUB_TOKEN")
     })
     akima = Akima(
         api_key=api_key,
