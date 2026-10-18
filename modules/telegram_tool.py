@@ -124,7 +124,9 @@ class TelegramError(Exception):
         self.error_code = error_code
         self.raw_data = raw_data
 
-_FLAG_RE = re.compile(r"^MARKDOWN\b[\s:]*", re.IGNORECASE)
+_FLAG_RE = re.compile(r"^MARKDOWN[\s:]*", re.IGNORECASE)
+
+
 
 _MD_SURE_RE = re.compile(
     r"```|`[^`]+`"
@@ -173,23 +175,28 @@ def is_valid_telegram_markdown(text: str) -> bool:
 def normalize_answer(raw: str) -> tuple[str, bool]:
     """Приводит ответ модели к (текст, нужен_ли_markdown)."""
     text = (raw or "").strip()
-
-    # 1) срезаем ведущие TTS-теги, чтобы они не мешали флагу:
-    #    "[confident]MARKDOWN текст" -> "MARKDOWN текст"
-    while True:
-        m = _TAG_RE.match(text)          # match = только начало строки
-        if not m:
-            break
-        text = text[m.end():].lstrip()
-
-    # 2) сам флаг: MARKDOWN / markdown / "MARKDOWN:" — все варианты
     md = False
-    m = _FLAG_RE.match(text)
-    if m:
-        md = True
-        text = text[m.end():].lstrip()
+
+    while True:
+        old_len = len(text)
+
+        # 1) Срезаем TTS-тег, если он в начале
+        m_tag = _TAG_RE.match(text)
+        if m_tag:
+            text = text[m_tag.end():].lstrip()
+
+        # 2) Срезаем флаг MARKDOWN, если он в начале
+        m_flag = _FLAG_RE.match(text)
+        if m_flag:
+            md = True
+            text = text[m_flag.end():].lstrip()
+
+        # Если ничего из этого не срезалось на текущей итерации — выходим
+        if len(text) == old_len:
+            break
 
     return text, md
+
 
 def escape_markdown(text: str) -> str:
     # Экранируем символы '_', '*', '[' обратным слэшем
@@ -237,12 +244,12 @@ class TelegramTool:
         if not md:
             md = has_markdown(text)
         if md:
-            if is_valid_telegram_markdown(text):
-                kwargs['parse_mode'] = 'Markdown'
-            else:
-                kwargs.pop('parse_mode', None)
+            # if is_valid_telegram_markdown(text):
+            kwargs['parse_mode'] = 'Markdown'
+            # else:
+            #     log.warning(f"[TELEGRAM] Detected invalid Markdown syntax. Forcing escape. Text: {text}")
+            #     kwargs.pop('parse_mode', None)
         else:
-            text = escape_markdown(text)
             kwargs.pop('parse_mode', None)
         if isinstance(chat_id,str) and len(chat_id.split('-')) > 1:
             return f'Chat id of telegram contains only numbers like 8638620007'
@@ -252,7 +259,6 @@ class TelegramTool:
             if isinstance(e,TelegramError) and "Bad Request: can't parse entities" in str(e):
                 try:
                     kwargs.pop('parse_mode', None)
-                    text = escape_markdown(text)
                     return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
                 except Exception as e2:
                     log.warning("[TELEGRAM2]")
