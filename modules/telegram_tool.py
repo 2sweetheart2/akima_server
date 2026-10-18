@@ -216,6 +216,15 @@ class TelegramTool:
         try:
             return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
         except Exception as e:
+            if isinstance(e,TelegramError) and "Bad Request: can't parse entities" in str(e):
+                try:
+                    kwargs.pop('parse_mode', None)
+                    # text = escape_markdown(text)
+                    return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
+                except Exception as e2:
+                    log.warning("[TELEGRAM2]")
+                    traceback.print_exc()
+                    return str(e2)
             log.warning("[TELEGRAM]")
             traceback.print_exc()
             return str(e)
