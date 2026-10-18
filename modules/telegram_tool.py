@@ -141,6 +141,35 @@ def has_markdown(text: str) -> bool:
     return any(c in _MD_LOOSE for c in text)
 
 
+import re
+
+
+def is_valid_telegram_markdown(text: str) -> bool:
+    """
+    Проверяет, сбалансированы ли символы форматирования Telegram Markdown (V1).
+    Возвращает True, если текст валиден, и False, если Telegram выдаст ошибку 400.
+    """
+    # Удаляем экранированные символы (например, \_ или \*), так как они не участвуют в разметке
+    text = re.sub(r'\\.', '', text)
+
+    # Стек для отслеживания открытых тегов
+    stack = []
+
+    # Для Markdown V1 важны три основных символа: *, _, `
+    # Обратите внимание, что мы ищем одиночные символы.
+    # Предупреждение: три подряд ломают логику V1, если они не экранированы.
+    tokens = re.findall(r'(\*|_|`)', text)
+
+    for token in tokens:
+        if stack and stack[-1] == token:
+            stack.pop()  # Пара нашлась, закрываем тег
+        else:
+            stack.append(token)  # Открываем новый тег
+
+    # Если стек пустой — все сущности успешно закрыты
+    return len(stack) == 0
+
+
 def normalize_answer(raw: str) -> tuple[str, bool]:
     """Приводит ответ модели к (текст, нужен_ли_markdown)."""
     text = (raw or "").strip()
@@ -208,9 +237,13 @@ class TelegramTool:
         if not md:
             md = has_markdown(text)
         if md:
-            kwargs.update({'parse_mode':'Markdown'})
+            if is_valid_telegram_markdown(text):
+                kwargs['parse_mode'] = 'Markdown'
+            else:
+                kwargs.pop('parse_mode', None)
         else:
             text = escape_markdown(text)
+            kwargs.pop('parse_mode', None)
         if isinstance(chat_id,str) and len(chat_id.split('-')) > 1:
             return f'Chat id of telegram contains only numbers like 8638620007'
         try:
@@ -219,7 +252,7 @@ class TelegramTool:
             if isinstance(e,TelegramError) and "Bad Request: can't parse entities" in str(e):
                 try:
                     kwargs.pop('parse_mode', None)
-                    # text = escape_markdown(text)
+                    text = escape_markdown(text)
                     return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
                 except Exception as e2:
                     log.warning("[TELEGRAM2]")
