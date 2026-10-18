@@ -162,6 +162,13 @@ def normalize_answer(raw: str) -> tuple[str, bool]:
 
     return text, md
 
+def escape_markdown(text: str) -> str:
+    # Экранируем символы '_', '*', '[' обратным слэшем
+    reserved_characters = ['_', '*', '[']
+    for char in reserved_characters:
+        text = text.replace(char, f"\\{char}")
+    return text
+
 
 class TelegramTool:
     def __init__(self, token: str, transcriber=None, whisper: WhisperAudioProcessor = None,
@@ -202,6 +209,8 @@ class TelegramTool:
             md = has_markdown(text)
         if md:
             kwargs.update({'parse_mode':'Markdown'})
+        else:
+            text = escape_markdown(text)
         if isinstance(chat_id,str) and len(chat_id.split('-')) > 1:
             return f'Chat id of telegram contains only numbers like 8638620007'
         try:
