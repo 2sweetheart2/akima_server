@@ -17,8 +17,8 @@ STOPWORDS = {
 }
 
 try:
-    import pymorphy2
-    _morph = pymorphy2.MorphAnalyzer()
+    import pymorphy3
+    _morph = pymorphy3.MorphAnalyzer()
     MORPH_BACKEND = "pymorphy2"
 except ImportError:
     _morph = None
