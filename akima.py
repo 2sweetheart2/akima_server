@@ -425,6 +425,11 @@ class Akima:
                     func=self.telegram.reply,
                     name="reply",
                     description="Ответ на конкретное сообщение."
+                ),
+                StructuredTool.from_function(
+                    func=self.telegram.send_file,
+                    name="send_file",
+                    description="Отправляет файл (достаточно указать путь) через телеграм в указанный чат. Отправляет картинки как картинки"
                 )
             ]
 

@@ -2,7 +2,6 @@ import asyncio
 import io
 import mimetypes
 import os
-import re
 import threading
 import traceback
 from pathlib import Path
@@ -19,7 +18,6 @@ API_BASE = "https://api.telegram.org/bot{token}/{method}"
 LONG_POLL_TIMEOUT = 25  # сек, держим соединение открытым
 CHUNK_SIZE = 1 << 16
 
-
 import re
 
 # Теги-паузы: заменяются на знаки препинания
@@ -29,25 +27,14 @@ PAUSE_TAGS = {
 }
 
 # Все реальные теги (эмоции, тоны, аудиоэффекты) — просто удаляются
-TTS_TAGS = [
-    # basic emotions
-    "happy", "sad", "angry", "excited", "calm", "nervous", "confident",
-    "surprised", "delighted", "scared", "worried", "upset", "frustrated",
-    "depressed", "empathetic", "embarrassed", "disgusted", "moved", "proud",
-    "relaxed", "grateful", "curious", "sarcastic",
-    # advanced emotions
-    "disdainful", "unhappy", "anxious", "hysterical", "indifferent",
-    "uncertain", "doubtful", "confused", "disappointed", "regretful",
-    "guilty", "ashamed", "jealous", "envious", "hopeful", "optimistic",
-    "pessimistic", "nostalgic", "lonely", "bored", "contemptuous",
-    "sympathetic", "compassionate", "determined", "resigned",
-    # tone markers
-    "in a hurry tone", "shouting", "screaming", "whispering", "soft tone",
-    "emphasis",
-    # audio effects
-    "laughing", "chuckling", "sobbing", "crying loudly", "sighing",
-    "groaning", "panting", "gasping", "yawning", "snoring", "clear throat",
-]
+TTS_TAGS = ['happy', 'sad', 'angry', 'excited', 'calm', 'nervous', 'confident', 'surprised', 'satisfied', 'delighted',
+            'scared', 'worried', 'upset', 'frustrated', 'depressed', 'empathetic', 'embarrassed', 'disgusted', 'moved',
+            'proud', 'relaxed', 'grateful', 'curious', 'sarcastic', 'disdainful', 'unhappy', 'anxious', 'hysterical',
+            'indifferent', 'uncertain', 'doubtful', 'confused', 'disappointed', 'regretful', 'guilty', 'ashamed',
+            'jealous', 'envious', 'hopeful', 'optimistic', 'pessimistic', 'nostalgic', 'lonely', 'bored',
+            'contemptuous', 'sympathetic', 'compassionate', 'determined', 'resigned', 'in a hurry tone', 'shouting',
+            'screaming', 'whispering', 'soft tone', 'emphasis', 'laughing', 'chuckling', 'sobbing', 'crying loudly',
+            'sighing', 'groaning', 'panting', 'gasping', 'yawning', 'snoring', 'clear throat']
 
 # единый паттерн: сортируем по длине, чтобы long-break не конфликтовал с break
 _ALL = sorted(set(TTS_TAGS) | set(PAUSE_TAGS), key=len, reverse=True)
@@ -56,23 +43,65 @@ _TAG_RE = re.compile(
     re.IGNORECASE,
 )
 
+import re
 
+_MD_V2_SPECIAL = re.compile(r'([_*\[\]()~`>#+\-=|{}.!\\])')
+
+
+def escape_markdown_v2(text: str) -> str:
+    """Экранирует обычный текст, сохраняя основные конструкции MarkdownV2."""
+    pattern = re.compile(
+        r'```[\s\S]*?```'
+        r'|`[^`\n]*`'
+        r'|\|\|[\s\S]+?\|\|'
+        r'|\*\*[\s\S]+?\*\*'
+        r'|__[\s\S]+?__'
+        r'|~~[\s\S]+?~~'
+        r'|\*[^*\n]+\*'
+        r'|_[^_\n]+_'
+        r'|\[[^\]\n]+\]\([^)]+\)'
+    )
+
+    parts = []
+    last = 0
+
+    for match in pattern.finditer(text):
+        plain = text[last:match.start()]
+        parts.append(_MD_V2_SPECIAL.sub(r'\\\1', plain))
+        parts.append(match.group(0))
+        last = match.end()
+
+    parts.append(_MD_V2_SPECIAL.sub(r'\\\1', text[last:]))
+    return ''.join(parts)
+
+
+_URL_RE = re.compile(r"https?://\S+|www\.\S+|\S+\.(?: ru|com|org|net|io|su|co)\S*", re.IGNORECASE)
 
 
 def sanitize_tts_tags(text: str) -> str:
-    """Чистит TTS-теги из текста, не трогая markdown и обычные скобки."""
     def _repl(m: re.Match) -> str:
         return PAUSE_TAGS.get(m.group(1).lower(), "")
 
+    # 1. Спрятать URL
+    placeholders = {}
+
+    def _stash(m):
+        key = f"\x00URL{len(placeholders)}\x00"
+        placeholders[key] = m.group(0)
+        return key
+
+    text = _URL_RE.sub(_stash, text)
+
     text = _TAG_RE.sub(_repl, text)
+    text = re.sub(r"\s+([,.!?;:])", r"\1", text)
+    text = re.sub(r"([,.!?;:])(?=[^\W\d_])", r"\1 ", text)
+    text = re.sub(r"^[\s,.!?;:]+", "", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
 
-    # подчистка стыков: "слово ,слово" -> "слово, слово"
-    text = re.sub(r"\s+([,.!?;:])", r"\1", text)          # пробел перед знаком
-    text = re.sub(r"([,.!?;:])(?=[^\W\d_])", r"\1 ", text)  # нет пробела после знака
-    text = re.sub(r"^[\s,.!?;:]+", "", text)               # пунктуация в начале
-    text = re.sub(r"[ \t]{2,}", " ", text)                 # двойные пробелы
+    # 2. Вернуть URL
+    for key, url in placeholders.items():
+        text = text.replace(key, url)
     return text.strip()
-
 
 
 def classify(msg: dict) -> tuple[str | None, str, str | None, int | None]:
@@ -124,9 +153,8 @@ class TelegramError(Exception):
         self.error_code = error_code
         self.raw_data = raw_data
 
+
 _FLAG_RE = re.compile(r"^MARKDOWN[\s:]*", re.IGNORECASE)
-
-
 
 _MD_SURE_RE = re.compile(
     r"```|`[^`]+`"
@@ -239,26 +267,18 @@ class TelegramTool:
     def send_message(self, chat_id: int | str, text: str, **kwargs) -> Union[str, dict]:
         log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={text}, {kwargs}')
         """Отправить текстовое сообщение. Возвращает объект Message."""
+
         text = sanitize_tts_tags(text)
-        text, md = normalize_answer(text)
-        if not md:
-            md = has_markdown(text)
-        if md:
-            # if is_valid_telegram_markdown(text):
-            kwargs['parse_mode'] = 'Markdown'
-            # else:
-            #     log.warning(f"[TELEGRAM] Detected invalid Markdown syntax. Forcing escape. Text: {text}")
-            #     kwargs.pop('parse_mode', None)
-        else:
-            kwargs.pop('parse_mode', None)
-        if isinstance(chat_id,str) and len(chat_id.split('-')) > 1:
+        if isinstance(chat_id, str) and len(chat_id.split('-')) > 1:
             return f'Chat id of telegram contains only numbers like 8638620007'
         try:
-            return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
+            kwargs["parse_mode"] = "MarkdownV2"
+            return self._call("sendMessage", chat_id=chat_id, text=escape_markdown_v2(text), **kwargs)
         except Exception as e:
-            if isinstance(e,TelegramError) and "Bad Request: can't parse entities" in str(e):
+            if isinstance(e, TelegramError) and "Bad Request: can't parse entities" in str(e):
                 try:
                     kwargs.pop('parse_mode', None)
+                    log.warning(f"[TELEGRAM] Detected invalid Markdown syntax. {str(e)}")
                     return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
                 except Exception as e2:
                     log.warning("[TELEGRAM2]")
@@ -716,5 +736,3 @@ class TelegramTool:
         task = self._typing_tasks.pop(chat_id, None)
         if task:
             task.cancel()
-
-
