@@ -390,11 +390,20 @@ class MySQLStorage:
             with db.cursor() as cursor:
                 cursor.execute("DELETE FROM memories WHERE category = %s AND `key` = %s", (category, key))
 
-    def get_all_memories(self):
+    def get_all_memories(self, order: str = "DESC"):
+        order = order.upper()
+
+        if order not in ("ASC", "DESC"):
+            raise ValueError("order должен быть ASC или DESC")
+
         with self._connect() as db:
             with db.cursor() as cursor:
-                cursor.execute(
-                    "SELECT id, category, `key`, value, importance, confidence FROM memories ORDER BY importance DESC")
+                cursor.execute(f"""
+                    SELECT id, category, `key`, value,
+                           importance, confidence
+                    FROM memories
+                    ORDER BY updated_at {order}
+                """)
                 return cursor.fetchall()
 
 
@@ -506,13 +515,16 @@ class MemoryManager:
         log.info(f"[LONG MEMORY] Forget {key}")
         self.db.forget(category, key)
 
-    def search(self, query: str, limit: int = 5):
-        words = query.lower().split()
+    def get_memory_rows_count(self):
         rows = self.db.get_all_memories()
+        return len(rows)
+
+    def search(self, query: str, limit: int = 5, order: str = "DESC"):
+        words = query.lower().split()
+        rows = self.db.get_all_memories(order=order)
 
         scored = []
         for row in rows:
-            # row[1:4] — это category, key, value
             text = " ".join(str(x).lower() for x in row[1:4])
             score = sum(1 for word in words if word in text)
 
@@ -520,6 +532,7 @@ class MemoryManager:
                 scored.append((score, row))
 
         scored.sort(key=lambda x: x[0], reverse=True)
+
         return [row for score, row in scored[:limit]]
 
     def save_goal(self, goal: GoalCreate) -> int:

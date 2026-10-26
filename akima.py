@@ -492,7 +492,12 @@ class Akima:
             StructuredTool.from_function(
                 func=self.memory_manager.search,
                 name="long_memory_search",
-                description="Ищет информацию в долговременной памяти Акимы."
+                description="Ищет информацию в долговременной памяти Акимы. Можно указать DESC или ASC которые работают по времени обновлению строк"
+            ),
+            StructuredTool.from_function(
+                func=self.memory_manager.get_memory_rows_count,
+                name="get_rows_count",
+                description="Получает число всех строк в памяти"
             ),
             StructuredTool.from_function(
                 func=self.memory_manager.remember,
