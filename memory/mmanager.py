@@ -1,12 +1,94 @@
+import re
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Optional
-
+from typing import List, Optional, Tuple, Sequence
 import pymysql
 
 from schemas import CalendarEvent, CalendarEventType, GoalStatus, Goal, SubTask, GoalCreate
 from utils.idk import log
+
+STOPWORDS = {
+    "что", "как", "про", "был", "была", "было", "были", "это", "этот",
+    "для", "над", "при", "или", "все", "весь", "и", "в", "на", "с", "по",
+    "у", "о", "же", "не", "а", "но", "то", "так", "там", "тут", "где",
+    "кто", "когда", "если", "есть", "мне", "моя", "мой", "себя", "ещё",
+    "еще", "уже", "сам", "она", "они", "мое", "мои",
+}
+
+try:
+    import pymorphy2
+    _morph = pymorphy2.MorphAnalyzer()
+    MORPH_BACKEND = "pymorphy2"
+except ImportError:
+    _morph = None
+    MORPH_BACKEND = "suffix-rules"
+
+_SUFFIXES = (
+    "иями", "ями", "ами", "ией", "ей", "ой", "ый", "ий", "ая", "яя",
+    "ое", "ее", "ые", "ие", "ах", "ях", "ам", "ям", "ов", "ев", "ть",
+    "ешь", "ишь", "ет", "ит", "ут", "ют", "ат", "ят", "ла", "ло", "ли",
+    "на", "но", "ны", "ся", "сь", "а", "я", "о", "е", "у", "ю", "ь", "ы", "и",
+)
+
+def _normalize_word(word: str) -> str:
+    w = word.lower().replace("ё", "е")
+
+    if _morph is not None:
+        try:
+            return _morph.parse(w)[0].normal_form
+        except Exception:
+            pass  # fallback
+
+    for suf in _SUFFIXES:
+        if len(w) > 4 and w.endswith(suf):
+            candidate = w[: -len(suf)]
+            if len(candidate) >= 4:
+                return candidate
+    return w
+
+def _tokenize(query: str) -> List[str]:
+    """Токенизация запроса: чистые слова, без стоп-слов и мусора."""
+    raw = re.findall(r"[a-zа-яё0-9]+", query.lower())
+    words = []
+    for w in raw:
+        if len(w) <= 2 or w in STOPWORDS:
+            continue
+        words.append(_normalize_word(w))
+    return words
+
+def score_memory(row: Sequence, words: List[str]) -> float:
+    """
+    Считает score для строки памяти.
+    Ожидается row: (id, category, key, value, importance, confidence)
+    """
+    category, key, value = str(row[1]).lower(), str(row[2]).lower(), str(row[3]).lower()
+    importance, confidence = float(row[4]), float(row[5])
+
+    key_norm = key.replace("ё", "е")
+    cat_norm = category.replace("ё", "е")
+    val_norm = value.replace("ё", "е")
+
+    score = 0.0
+    for w in words:
+        if w in key_norm:
+            score += 3.0
+        elif w in cat_norm:
+            score += 2.0
+        elif w in val_norm:
+            count = val_norm.count(w)
+            score += 1.0 / (1 + max(count - 1, 0) * 0.5)
+        else:
+            prefix = w[:5]
+            if len(prefix) >= 4 and prefix in val_norm:
+                score += 0.4
+
+    if score > 0:
+        score *= (0.8 + 0.4 * importance) * confidence
+
+    return score
+
+
 
 
 class SQLiteStorage:
@@ -520,20 +602,23 @@ class MemoryManager:
         return len(rows)
 
     def search(self, query: str, limit: int = 5, order: str = "DESC"):
-        words = query.lower().split()
         rows = self.db.get_all_memories(order=order)
+        words = _tokenize(query)
+        if not words:
+            return rows[:limit]
 
-        scored = []
+        scored: List[Tuple[float, Sequence]] = []
         for row in rows:
-            text = " ".join(str(x).lower() for x in row[1:4])
-            score = sum(1 for word in words if word in text)
+            s = score_memory(row, words)
+            if s > 0:
+                scored.append((s, row))
 
-            if score > 0:
-                scored.append((score, row))
+        if not scored:
+            # fallback: ничего не совпало — вернуть самые свежие записи
+            return rows[:limit]
 
         scored.sort(key=lambda x: x[0], reverse=True)
-
-        return [row for score, row in scored[:limit]]
+        return [row for _, row in scored[:limit]]
 
     def save_goal(self, goal: GoalCreate) -> int:
         """Принимает модель создания цели, сохраняет её в БД и возвращает сгенерированный id"""

@@ -3,6 +3,7 @@ import io
 import mimetypes
 import os
 import threading
+import re
 import traceback
 from pathlib import Path
 from typing import Union
@@ -18,7 +19,6 @@ API_BASE = "https://api.telegram.org/bot{token}/{method}"
 LONG_POLL_TIMEOUT = 25  # сек, держим соединение открытым
 CHUNK_SIZE = 1 << 16
 
-import re
 
 # Теги-паузы: заменяются на знаки препинания
 PAUSE_TAGS = {
@@ -43,23 +43,25 @@ _TAG_RE = re.compile(
     re.IGNORECASE,
 )
 
-import re
 
 _MD_V2_SPECIAL = re.compile(r'([_*\[\]()~`>#+\-=|{}.!\\])')
 
 
 def escape_markdown_v2(text: str) -> str:
-    """Экранирует обычный текст, сохраняя основные конструкции MarkdownV2."""
+    """
+    Экранирует спецсимволы в обычном тексте, оставляя ВСЮ Markdown-разметку
+    (включая ссылки, жирный, код) в исходном, чистом виде для Telegram.
+    """
     pattern = re.compile(
-        r'```[\s\S]*?```'
-        r'|`[^`\n]*`'
-        r'|\|\|[\s\S]+?\|\|'
-        r'|\*\*[\s\S]+?\*\*'
-        r'|__[\s\S]+?__'
-        r'|~~[\s\S]+?~~'
-        r'|\*[^*\n]+\*'
-        r'|_[^_\n]+_'
-        r'|\[[^\]\n]+\]\([^)]+\)'
+        r'(```[\s\(\S\)]*?```)'  # 1. Блоки кода
+        r'|(`[^`\n]*`)'  # 2. Инлайн код
+        r'|(\|\|[\s\S]+?\|\|)'  # 3. Спойлеры
+        r'|(\*\*[\s\S]+?\*\*)'  # 4. Жирный (2 звездочки)
+        r'|(__[\s\S]+?__)'  # 5. Подчеркнутый
+        r'|(~~[\s\S]+?~~)'  # 6. Зачеркнутый
+        r'|(\*[^*\n]+\*)'  # 7. Жирный/Курсив (1 звездочка)
+        r'|(_[^_\n]+_)'  # 8. Курсив
+        r'|(\[[^\]\n]+?\]\([^)\s]+?\))'  # 9. Ссылки целиком: [текст](url)
     )
 
     parts = []
@@ -71,36 +73,38 @@ def escape_markdown_v2(text: str) -> str:
         parts.append(match.group(0))
         last = match.end()
 
-    parts.append(_MD_V2_SPECIAL.sub(r'\\\1', text[last:]))
-    return ''.join(parts)
+    remainder = text[last:]
+    parts.append(_MD_V2_SPECIAL.sub(r'\\\1', remainder))
+    return "".join(parts)
 
 
 _URL_RE = re.compile(r"https?://\S+|www\.\S+|\S+\.(?: ru|com|org|net|io|su|co)\S*", re.IGNORECASE)
+_FILE_OR_DOMAIN_RE = re.compile(r'\b\w+\.[a-zA-Z]{2,4}\b')
 
 
 def sanitize_tts_tags(text: str) -> str:
     def _repl(m: re.Match) -> str:
         return PAUSE_TAGS.get(m.group(1).lower(), "")
 
-    # 1. Спрятать URL
     placeholders = {}
 
     def _stash(m):
-        key = f"\x00URL{len(placeholders)}\x00"
+        key = f"\x00STASH{len(placeholders)}\x00"
         placeholders[key] = m.group(0)
         return key
 
     text = _URL_RE.sub(_stash, text)
+    text = _FILE_OR_DOMAIN_RE.sub(_stash, text)
 
     text = _TAG_RE.sub(_repl, text)
-    text = re.sub(r"\s+([,.!?;:])", r"\1", text)
-    text = re.sub(r"([,.!?;:])(?=[^\W\d_])", r"\1 ", text)
-    text = re.sub(r"^[\s,.!?;:]+", "", text)
-    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\s+([,.!?;:])", r"\1", text)  # Удаляем пробелы ПЕРЕД знаками препинания
+    text = re.sub(r"([,.!?;:])(?=[^\W\d_])", r"\1 ", text)  # Добавляем пробелы ПОСЛЕ знаков препинания
+    text = re.sub(r"^[\s,.!?;:]+", "", text)  # Чистим мусор в начале строки
+    text = re.sub(r"[ \t]{2,}", " ", text)  # Схлопываем двойные пробелы
 
-    # 2. Вернуть URL
-    for key, url in placeholders.items():
-        text = text.replace(key, url)
+    for key, original_val in placeholders.items():
+        text = text.replace(key, original_val)
+
     return text.strip()
 
 
@@ -265,7 +269,6 @@ class TelegramTool:
 
     # ---------- Отправка ----------
     def send_message(self, chat_id: int | str, text: str, **kwargs) -> Union[str, dict]:
-        log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={text}, {kwargs}')
         """Отправить текстовое сообщение. Возвращает объект Message."""
 
         text = sanitize_tts_tags(text)
@@ -273,6 +276,8 @@ class TelegramTool:
             return f'Chat id of telegram contains only numbers like 8638620007'
         try:
             kwargs["parse_mode"] = "MarkdownV2"
+            log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={escape_markdown_v2(text)}, {kwargs}')
+
             return self._call("sendMessage", chat_id=chat_id, text=escape_markdown_v2(text), **kwargs)
         except Exception as e:
             if isinstance(e, TelegramError) and "Bad Request: can't parse entities" in str(e):
