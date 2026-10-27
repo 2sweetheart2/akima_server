@@ -2,7 +2,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Optional, Tuple, Sequence
+from typing import List, Optional, Tuple, Sequence, Any
 
 import pymysql
 
@@ -93,6 +93,48 @@ def score_memory(row: Sequence, words: List[str]) -> float:
 
     return score
 
+
+TABLE = "memories"
+
+# Маппинг полей записи на реальные колонки таблицы.
+COLUMN_ALIASES = {
+    "id": "id",
+    "category": "category",
+    "key": "key",
+    "value": "value",
+    "importance": "importance",
+    "confidence": "confidence",
+    "created_at": "created_at",
+    "updated_at": "updated_at",
+}
+
+ALLOWED_UPDATE_FIELDS = ("value", "key", "category", "importance", "confidence")
+
+TRUNCATE_LEN = 120  # длина усечённого value в листинге
+
+def _record_view(row: dict, full_value: bool = False) -> dict:
+    """Форматирует строку БД в публичный вид записи."""
+    value = row.get("value") or ""
+    view = {
+        "id": row.get("id"),
+        "category": row.get("category"),
+        "key": row.get("key"),
+        "importance": row.get("importance"),
+        "confidence": row.get("confidence"),
+        "created_at": str(row.get("created_at")),
+        "updated_at": str(row.get("updated_at")),
+    }
+    if full_value:
+        view["value"] = value
+    else:
+        view["value_preview"] = value[:TRUNCATE_LEN] + ("..." if len(value) > TRUNCATE_LEN else "")
+        view["value_len"] = len(value)
+    return view
+
+def _fetch_all(cur, sql: str, params: tuple) -> list[dict]:
+    cur.execute(sql, params)
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
 
 class SQLiteStorage:
     """Стратегия работы с локальной БД SQLite"""
@@ -369,6 +411,142 @@ class MySQLStorage:
                         VALUES (%s, %s, %s)
                     """, default_pings)
 
+    def memory_inspect(
+            self,
+            category: Optional[str] = None,
+            id_min: Optional[int] = None,
+            id_max: Optional[int] = None,
+            contains: Optional[str] = None,
+            order: str = "DESC",
+            limit: int = 20,
+            offset: int = 0,
+    ) -> dict:
+        """
+        Листинг записей памяти с фильтрами и счётчиками.
+
+        :param category: фильтр по категории (точное совпадение)
+        :param id_min: нижняя граница id (включительно)
+        :param id_max: верхняя граница id (включительно)
+        :param contains: case-insensitive подстрока в value
+        :param order: 'ASC' или 'DESC' по id
+        :param limit: сколько записей вернуть (0 = только счётчики), max 100
+        :param offset: смещение для пагинации
+        :return: {'records': [...], 'counters': {...}} либо {'error': str}
+        """
+        order = "ASC" if str(order).upper() == "ASC" else "DESC"
+        if limit < 0 or offset < 0:
+            return {"error": "limit/offset must be >= 0"}
+        limit = min(limit, 100)
+
+        with self._connect() as db:
+            with db.cursor() as cur:
+
+                # --- WHERE ---
+                where: list[str] = []
+                params: list[Any] = []
+
+                if category is not None:
+                    where.append(f"{COLUMN_ALIASES['category']} = %s")
+                    params.append(category)
+
+                if id_min is not None:
+                    where.append(f"{COLUMN_ALIASES['id']} >= %s")
+                    params.append(id_min)
+
+                if id_max is not None:
+                    where.append(f"{COLUMN_ALIASES['id']} <= %s")
+                    params.append(id_max)
+
+                if contains:
+                    where.append(f"LOWER({COLUMN_ALIASES['value']}) LIKE %s")
+                    params.append(f"%{contains.lower()}%")
+
+                where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+
+                # --- счётчики ---
+                counters: dict[str, Any] = {}
+
+                cur.execute(f"SELECT COUNT(*) FROM {TABLE}{where_sql}", tuple(params))
+                counters["total_filtered"] = cur.fetchone()[0]
+
+                cur.execute(
+                    f"SELECT {COLUMN_ALIASES['category']}, COUNT(*) AS cnt "
+                    f"FROM {TABLE}{where_sql} "
+                    f"GROUP BY {COLUMN_ALIASES['category']} ORDER BY cnt DESC",
+                    tuple(params),
+                )
+                counters["by_category"] = {r[0]: r[1] for r in cur.fetchall()}
+
+                # --- записи ---
+                records: list[dict] = []
+                if limit > 0:
+                    sql = (
+                        f"SELECT * FROM {TABLE}{where_sql} "
+                        f"ORDER BY {COLUMN_ALIASES['id']} {order} "
+                        f"LIMIT %s OFFSET %s"
+                    )
+                    rows = _fetch_all(cur, sql, (*params, limit, offset))
+                    records = [_record_view(r) for r in rows]
+
+                return {"records": records, "counters": counters}
+
+    # ---------------------------------------------------------------------------
+    # memory_update
+    # ---------------------------------------------------------------------------
+
+    def memory_update(
+            self,
+            id: int,
+            value: Optional[str] = None,
+            key: Optional[str] = None,
+            category: Optional[str] = None,
+            importance: Optional[float] = None,
+            confidence: Optional[float] = None,
+    ) -> dict:
+        """
+        Частичная правка записи по id без удаления и пересоздания.
+        Обновляется только переданное; updated_at трогается всегда.
+
+        :param id: id записи (обязательный)
+        :return: полная запись после апдейта либо {'error': str}
+        """
+
+        if not id:
+            return {"error": "id is required"}
+
+        updates: dict[str, Any] = {}
+        for field in ALLOWED_UPDATE_FIELDS:
+            local = locals().get(field)
+            if local is not None:
+                updates[field] = str(local) if field not in ['importance','confidence'] else float(local)
+
+        if not updates:
+            return {"error": "nothing to update: pass at least one field"}
+
+        with self._connect() as db:
+            with db.cursor() as cur:
+
+                # существует ли запись — сразу честная ошибка, не молчаливый null
+                cur.execute(f"SELECT COUNT(*) FROM {TABLE} WHERE {COLUMN_ALIASES['id']} = %s", (id,))
+                if cur.fetchone()[0] == 0:
+                    cur.close()
+                    return {"error": f"record with id={id} not found"}
+
+                set_sql = ", ".join(f"{COLUMN_ALIASES[f]} = %s" for f in updates)
+                sql = (
+                    f"UPDATE {TABLE} SET {set_sql}, "
+                    f"{COLUMN_ALIASES['updated_at']} = NOW() "
+                    f"WHERE {COLUMN_ALIASES['id']} = %s"
+                )
+                cur.execute(sql, (*updates.values(), id))
+
+                # вернуть запись после апдейта
+                cur.execute(f"SELECT * FROM {TABLE} WHERE {COLUMN_ALIASES['id']} = %s", (id,))
+                cols = [d[0] for d in cur.description]
+                row = dict(zip(cols, cur.fetchone()))
+
+                cur.close()
+                return _record_view(row, full_value=True)
 
     def change_status_self_ping(self, id: int, enabled: bool):
         with self._connect() as db:
@@ -516,6 +694,14 @@ class MySQLStorage:
                         confidence = VALUES(confidence),
                         updated_at = VALUES(updated_at)
                 """, (category, key, value, importance, confidence, now_str, now_str))
+                cursor.execute("""
+                    SELECT id, category, `key`, value, importance, confidence, created_at, updated_at
+                    FROM memories
+                    WHERE category = %s AND `key` = %s
+                """, (category, key))
+
+                # 3. Возвращаем результат (в виде словаря или кортежа, зависит от настройки курсора)
+                return cursor.fetchone()
 
     def forget(self, category: str, key: str):
         with self._connect() as db:
@@ -549,6 +735,9 @@ class MemoryManager:
         else:
             log.info("MemoryManager: инициализация удаленного MySQL")
             self.db = MySQLStorage(config)
+
+
+
 
     def get_calendar_events(self, near_in_days: int = 7) -> list[CalendarEvent]:
         """Получает список всех событий (включая их повторения), которые произойдут в ближайшие N дней."""

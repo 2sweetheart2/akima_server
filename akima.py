@@ -396,8 +396,6 @@ class Akima:
 
         self.timer_manager = TimerManager(self.telegram_callback, self.msg_box_callback)
 
-
-
         self.memory_manager = MemoryManager(self.program_config)
         id = f"akima_scheduler_{self.program_config['ID']}"
         if id.endswith("_804110948"):
@@ -437,6 +435,8 @@ class Akima:
                 name='get_self_pings',
                 description="Получение списка self pings которыми управляет пользователь"
             ),
+            self.memory_manager.db.memory_update,
+            self.memory_manager.db.memory_inspect,
             StructuredTool.from_function(
                 func=self.memory_manager.search,
                 name="long_memory_search",
@@ -515,7 +515,7 @@ class Akima:
             log.warn('telegram disabled')
         else:
             self.telegram_owner_id = int(os.getenv('TELEGRAM_OWNER_ID'))
-            self.telegram = TelegramTool(self.tg_bot_token, whisper=self.sst,db=self.memory_manager,autonomy=autonomy)
+            self.telegram = TelegramTool(self.tg_bot_token, whisper=self.sst, db=self.memory_manager, autonomy=autonomy)
             self.telegram.set_my_commands()
             self.skip_first = False
             self.skipde = False
@@ -893,7 +893,8 @@ class Akima:
             response_format=AkimaResponse if self.enable_native_client else None,
             system_prompt=self.system_prompt,
             checkpointer=InMemorySaver(),
-            middleware=[SummarizationMiddleware(model=self.model, backend=backend)],
+            middleware=[SummarizationMiddleware(model=self.model, backend=backend,
+                                                trigger=("tokens", 70_000), keep=("messages", 10))],
         )
         log.info('initialize cloud model...')
         serializable_events = [event.model_dump(mode="json") for event in self.memory_manager.get_calendar_events()]

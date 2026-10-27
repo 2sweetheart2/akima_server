@@ -35,7 +35,7 @@ TTS_TAGS = ['happy', 'sad', 'angry', 'excited', 'calm', 'nervous', 'confident', 
             'jealous', 'envious', 'hopeful', 'optimistic', 'pessimistic', 'nostalgic', 'lonely', 'bored',
             'contemptuous', 'sympathetic', 'compassionate', 'determined', 'resigned', 'in a hurry tone', 'shouting',
             'screaming', 'whispering', 'soft tone', 'emphasis', 'laughing', 'chuckling', 'sobbing', 'crying loudly',
-            'sighing', 'groaning', 'panting', 'gasping', 'yawning', 'snoring', 'clear throat', 'amused', 'casual']
+            'sighing', 'groaning', 'panting', 'gasping', 'yawning', 'snoring', 'clear throat', 'amused', 'casual','sincerenfr']
 
 # единый паттерн: сортируем по длине, чтобы long-break не конфликтовал с break
 _ALL = sorted(set(TTS_TAGS) | set(PAUSE_TAGS), key=len, reverse=True)
