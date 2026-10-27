@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 # ==========================================
 # Схемы ответов (Response Models) для LLM
 # ==========================================
+from utils.idk import ZN
+
 
 class CurrentTimeInfo(BaseModel):
     """Информация о текущем времени и часовом поясе."""
@@ -58,7 +60,7 @@ class LLMTimeToolkit:
         self.default_tz = ZoneInfo(default_timezone)
 
     def _get_now(self) -> datetime:
-        return datetime.now(self.default_tz)
+        return datetime.now(ZN)
 
     def get_current_time_info(self) -> CurrentTimeInfo:
         """Возвращает текущую дату, время, день недели и часовой пояс для контекста LLM."""

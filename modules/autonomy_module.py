@@ -54,12 +54,13 @@ from zoneinfo import ZoneInfo
 from apscheduler.schedulers.background import BackgroundScheduler
 from langchain_core.tools import tool
 
+from utils.idk import ZN
+
 logger = logging.getLogger("AkimaAutonomy")
 
 # Регистр живых инстансов (тот же приём, что в llm_scheduler_fixed)
 _INSTANCES: dict[str, "AkimaAutonomy"] = {}
 
-TZ = ZoneInfo("Europe/Moscow")
 
 
 def _dispatch(reason: str, owner_id: str):
@@ -128,7 +129,7 @@ class AkimaAutonomy:
                 replace_existing=True,
                 hour=hh,
                 minute=mm,
-                timezone=TZ,
+                timezone=ZN,
                 kwargs={"reason": s, "owner_id": self.owner_id},
             )
             logger.info(f"[Autonomy] cron-wakeup {job_id} включён")
@@ -169,7 +170,7 @@ class AkimaAutonomy:
             return None
 
         delay = random.randint(min_minutes, max_minutes)
-        run_at = datetime.datetime.now(tz=TZ) + datetime.timedelta(
+        run_at = datetime.datetime.now(tz=ZN) + datetime.timedelta(
             minutes=delay
         )
 
@@ -236,7 +237,7 @@ class AkimaAutonomy:
         logger.info(f"[Autonomy] пробуждение: {reason}")
         try:
             data = {
-                "datetime": datetime.datetime.now(tz=TZ).isoformat(),
+                "datetime": datetime.datetime.now(tz=ZN).isoformat(),
                 "reason": reason,
             }
             rsl = {"role": "system", "content": [

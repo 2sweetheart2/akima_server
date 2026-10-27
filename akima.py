@@ -9,6 +9,7 @@ import re
 import subprocess
 import traceback
 import uuid
+from zoneinfo import ZoneInfo
 
 import langchain
 import psutil as psutil
@@ -33,7 +34,7 @@ from modules.telegram_tool import TelegramTool, TelegramError
 from modules.time_toolkit import LLMTimeToolkit
 from modules.weather.weather_module import WeatherModule
 from schemas import AkimaResponse, LocalTimer, TimerType, AkimaAnswer
-from utils.idk import log
+from utils.idk import log, ZN
 from utils.strings import DISCORD_AKIMA_PROMPT
 
 langchain.debug = True
@@ -42,6 +43,7 @@ langchain.debug = True
 class Akima:
 
     def __init__(self, api_key, api_url, config={}):
+        self.ZN = ZoneInfo("Europe/Moscow")
         self.api_key = api_key
         self.api_url = api_url
 
@@ -718,7 +720,7 @@ class Akima:
         try:
             data = {"platform": "telegram", 'is_owner': msg['chat_id'] == self.telegram_owner_id,
                     'chat_id': msg['chat_id'],
-                    'datetime': datetime.datetime.now().isoformat()}
+                    'datetime': datetime.datetime.now(ZN).isoformat()}
             content = [{'type': 'text', 'text': json.dumps(data) + ' ' + text}]
             if 'files' in msg and msg['files'] is not None:
                 for f in msg['files']:
@@ -897,7 +899,7 @@ class Akima:
         serializable_events = [event.model_dump(mode="json") for event in self.memory_manager.get_calendar_events()]
 
         data = {
-            'current_datetime': datetime.datetime.now().isoformat(),
+            'current_datetime': datetime.datetime.now(ZN).isoformat(),
             'events': serializable_events
         }
 
@@ -914,7 +916,7 @@ class Akima:
         из финального структурированного ответа (Structured Output) по мере их генерации.
         """
         data = {"platform": "desktop", 'is_owner': True,
-                'datetime': datetime.datetime.now().isoformat()}
+                'datetime': datetime.datetime.now(ZN).isoformat()}
         content = [{'type': 'text', 'text': json.dumps(data) + ' ' + prompt}]
         inputs = {"messages": [{'role': 'user', 'content': content}]}
 
@@ -980,7 +982,7 @@ class Akima:
         """
         print(f"\n=== ЗАПУСК ДИАГНОСТИКИ ПОТОКА ДЛЯ ЗАПРОСА: '{prompt}' ===")
         data = {"platform": "desktop", 'is_owner': True,
-                'datetime': datetime.datetime.now().isoformat()}
+                'datetime': datetime.datetime.now(ZN).isoformat()}
         content = [{'type': 'text', 'text': json.dumps(data) + ' ' + prompt}]
         inputs = {"messages": [{'role': 'user', 'content': content}]}
 

@@ -4,6 +4,9 @@ from typing import Any
 
 from langchain_core.tools import tool
 
+from utils.idk import ZN
+
+
 @dataclass
 class ToolResult:
     result: bool = True
@@ -59,7 +62,7 @@ def agent_tool_get_notes_in_sql():
 @tool
 def agent_tool_get_datetime() -> datetime:
     """Get current datetime"""
-    return datetime.datetime.now()
+    return datetime.datetime.now(ZN)
 
 @tool
 def get_current_geolocation() -> str:

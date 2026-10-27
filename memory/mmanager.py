@@ -7,7 +7,7 @@ from typing import List, Optional, Tuple, Sequence
 import pymysql
 
 from schemas import CalendarEvent, CalendarEventType, GoalStatus, Goal, SubTask, GoalCreate
-from utils.idk import log
+from utils.idk import log, ZN
 
 STOPWORDS = {
     "что", "как", "про", "был", "была", "было", "были", "это", "этот",
@@ -551,7 +551,7 @@ class MemoryManager:
 
     def get_calendar_events(self, near_in_days: int = 7) -> list[CalendarEvent]:
         """Получает список всех событий (включая их повторения), которые произойдут в ближайшие N дней."""
-        now = datetime.now()
+        now = datetime.now(ZN)
         end_window = now + timedelta(days=near_in_days)
 
         start_window_str = self.db.get_last_check(now.isoformat())
@@ -639,7 +639,7 @@ class MemoryManager:
 
     def remember(self, category: str, key: str, value: str, importance: float = 0.5, confidence: float = 1.0):
         log.info(f"[LONG MEMORY] Save {key} with val {value}")
-        now_str = datetime.now().isoformat()
+        now_str = datetime.now(ZN).isoformat()
         self.db.remember(category, key, value, importance, confidence, now_str)
 
     def forget(self, category: str, key: str):
@@ -672,7 +672,7 @@ class MemoryManager:
     def save_goal(self, goal: GoalCreate) -> int:
         """Принимает модель создания цели, сохраняет её в БД и возвращает сгенерированный id"""
         log.info(f"[MEMORY] Сохранение новой цели: {goal.title}")
-        now_str = datetime.now().isoformat()
+        now_str = datetime.now(ZN).isoformat()
 
         # Подготавливаем данные цели для базы (дедлайн переводим в строку, если он есть)
         goal_data = {

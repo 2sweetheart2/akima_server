@@ -10,6 +10,8 @@ from sqlalchemy import create_engine, text
 from langchain_core.tools import tool
 
 # Настройка логирования, чтобы видеть срабатывание задач
+from utils.idk import ZN
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("LLMSelfScheduler")
 
@@ -91,7 +93,7 @@ class LLMSelfScheduler:
     async def _execute_delayed_call(self, user_id: str, self_prompt: str):
         logger.info(f"[APScheduler] caller {user_id}...")
         try:
-            data = {'datetime': datetime.datetime.now().isoformat()}
+            data = {'datetime': datetime.datetime.now(ZN).isoformat()}
 
             rsl = {'role': 'system', 'content': [
                 {'type': 'text', 'text': json.dumps(data) + ' ' + self_prompt}]}

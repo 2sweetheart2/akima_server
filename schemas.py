@@ -7,6 +7,8 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from utils.idk import ZN
+
 
 class AkimaAnswer(BaseModel):
     text: str = Field(
@@ -84,7 +86,7 @@ class MyContext:
 class MyContext2(BaseModel):
     # messages: List[MyMessage] = field(default_factory=list)
     # character_state: AvatarState = None
-    current_datetime: datetime = Field(description="Текущая дата и время", default=datetime.now())
+    current_datetime: datetime = Field(description="Текущая дата и время", default=datetime.now(ZN))
 
 
 class FolderPermission(BaseModel):
