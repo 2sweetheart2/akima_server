@@ -386,6 +386,7 @@ class MySQLStorage:
         with self._connect() as db:
             with db.cursor() as cursor:
                 cursor.execute('DELETE FROM self_pings where id =%s', (id,))
+                return True
 
     def add_self_ping(self, hour, minute, comment="None"):
         with self._connect() as db:

@@ -177,11 +177,12 @@ class InternetSearch:
         with open(full_filepath, 'wb') as f:
             f.write(response.content)
 
-        return None
+        return os.path.abspath(full_filepath)
 
 
 if __name__ == "__main__":
     iss = InternetSearch(None)
 
-    print(iss.try_to_extract_info_from_webpage("https://pkg.go.dev/github.com/sovamorco/dca/cmd"))
-    print(iss.download_file('https://pkg.go.dev/static/shared/icon/close_gm_grey_24dp.svg', 'close_gm_grey_24dp.svg'))
+    # print(iss.try_to_extract_info_from_webpage("https://pkg.go.dev/github.com/sovamorco/dca/cmd"))
+    print(iss.download_file(
+        'https://image.pollinations.ai/prompt/cute%20anime%20girl%20hologram%20in%20server%20room?width=1024&height=1024&nologo=true'))
