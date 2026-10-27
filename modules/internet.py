@@ -162,7 +162,10 @@ class InternetSearch:
         response = self._make_request('get', url)
 
         if not response or not response.content:
-            return None
+            if response.text:
+                return response.text
+            else:
+                response.status_code
 
         if not filename:
             return response.content
@@ -185,4 +188,4 @@ if __name__ == "__main__":
 
     # print(iss.try_to_extract_info_from_webpage("https://pkg.go.dev/github.com/sovamorco/dca/cmd"))
     print(iss.download_file(
-        'https://image.pollinations.ai/prompt/cute%20anime%20girl%20hologram%20in%20server%20room?width=1024&height=1024&nologo=true'))
+        'https://api.a0.dev/assets/image?text=anime%20girl%20without%20clothes&aspect=1:1&seed=34'))
