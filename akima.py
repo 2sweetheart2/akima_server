@@ -424,12 +424,17 @@ class Akima:
 
                     ## МОДУЛЬ РАСПИСАНИЯ АВТОПИНГОВ
         Существует отдельный модуль фиксированного расписания: система сама пингует Акиму
-        в заданные времена суток (например, ежедневно в 06:00, 12:00, 16:00, 21:00, 23:59). Это НЕ то же самое,
+        в заданные времена суток. Это НЕ то же самое,
         что schedule_task_at_absolute_time (одноразовые задачи в БД). Не путать три механизма.
         Правила:
         - Разовые напоминания и задачи в будущем — по-прежнему schedule_task_at_absolute_time.
                 """
         self.tlss += [
+            StructuredTool.from_function(
+                func=self.get_self_pings_for_akima,
+                name='get_self_pings',
+                description="Получение списка self pings которыми управляет пользователь"
+            ),
             StructuredTool.from_function(
                 func=self.memory_manager.search,
                 name="long_memory_search",
@@ -629,6 +634,17 @@ class Akima:
             system_prompt=DISCORD_AKIMA_PROMPT,
             checkpointer=InMemorySaver(),
         )
+
+    def get_self_pings_for_akima(self):
+        rows = self.memory_manager.db.get_self_pings()
+        lines = []
+        for r in rows:
+            ping_text = r[3]
+            hour = r[1]
+            minute = r[2]
+            ping_time = f"{hour:02d}:{minute:02d}"
+            lines.append(f"{ping_time} — {ping_text}")
+        return "\n".join(lines)
 
     async def pass_to_akima_brain(self, chat_history: list, channel_id: int):
         print("\n[МОЗГ АКИМЫ]: Получен сигнал к действию! Контекст чата:")
