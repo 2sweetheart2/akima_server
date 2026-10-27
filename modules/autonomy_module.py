@@ -91,10 +91,9 @@ class AkimaAutonomy:
         "2) обновить дневник (категория 'дневник', ключ 'diary', консолидируй старое с новым); "
         "3) поискать что-то в интернете; 4) подумать над своими идеями и планами; "
         "5) молча вернуться обратно. "
-        "Если есть что-то действительно живое и важное для Ромы (не спам, не 'привет') — "
+        "Если есть что-то действительно живое и важное для пользователя (не спам, не 'привет') — "
         "используй send_message для отправки сообщения ему в телеграм. "
         f"То что ты вернёшь нигде и никому не покажется."
-        "Правило сна: во вторник и ночь на вторник про сон не напоминать. "
     )
 
     def __init__(self, akima, scheduler: BackgroundScheduler, owner_id: str):
@@ -114,13 +113,13 @@ class AkimaAutonomy:
 
     # ------------------------------------------------------------------ cron
 
-    def enable_daily_wakeups(self, times: list[tuple[int, int]]):
+    def enable_daily_wakeups(self, times: list[tuple[int, int,str]]):
         """
         Включает ежедневные автономные пробуждения.
         times: список (час, минута), например [(23, 0), (10, 0)].
         Джобы персистентны в jobstore шедулера, переживают рестарт.
         """
-        for hh, mm in times:
+        for hh, mm, s in times:
             job_id = f"autonomy_daily_{hh:02d}{mm:02d}"
             self.scheduler.add_job(
                 _dispatch,
@@ -130,7 +129,7 @@ class AkimaAutonomy:
                 hour=hh,
                 minute=mm,
                 timezone=TZ,
-                kwargs={"reason": f"daily_{hh:02d}:{mm:02d}", "owner_id": self.owner_id},
+                kwargs={"reason": s, "owner_id": self.owner_id},
             )
             logger.info(f"[Autonomy] cron-wakeup {job_id} включён")
 

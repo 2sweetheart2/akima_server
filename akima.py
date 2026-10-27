@@ -394,67 +394,7 @@ class Akima:
 
         self.timer_manager = TimerManager(self.telegram_callback, self.msg_box_callback)
 
-        self.tg_bot_token = os.getenv("TELEGRAM_BOT_TOKEN", None)
-        if self.tg_bot_token is None or not self.enable_tg:
-            self.telegram = None
-            self.telegram_owner_id = None
-            log.warn('telegram disabled')
-        else:
-            self.telegram_owner_id = int(os.getenv('TELEGRAM_OWNER_ID'))
-            self.telegram = TelegramTool(self.tg_bot_token, whisper=self.sst)
-            self.skip_first = False
-            self.skipde = False
-            self.telegram.tts_module = self.tts
-            self.tlss += [
-                StructuredTool.from_function(
-                    coroutine=self.telegram.create_voice_message,
-                    name='create_voice_message',
-                    description='Генерирует озвучку текста через FishTTS и кодирует в OGG/Opus для Telegram. Используется для отправки голосовых сообщений'
-                ),
-                # StructuredTool.from_function(
-                #     func=self.telegram.get_new_messages,
-                #     name="get_new_messages",
-                #     description="Получить новые сообщения."
-                # ),
-                StructuredTool.from_function(
-                    func=self.telegram.send_message,
-                    name="send_message",
-                    description="Отправить текстовое сообщение. Возвращает объект Message."
-                ),
-                StructuredTool.from_function(
-                    func=self.telegram.reply,
-                    name="reply",
-                    description="Ответ на конкретное сообщение."
-                ),
-                StructuredTool.from_function(
-                    func=self.telegram.send_file,
-                    name="send_file",
-                    description="Отправляет файл (достаточно указать путь) через телеграм в указанный чат. Отправляет картинки как картинки"
-                )
-            ]
 
-            self.system_prompt += """
-
-            - Telegram: send_message не использую, если сообщение пришло из Telegram. Один ответ = одно сообщение.
-            Если в ответе есть разметка — ставь флаг MARKDOWN первым значимым словом.
-            Порядок: сначала теги эмоций (сервер сам их срежет), потом MARKDOWN, потом текст.
-            Если разметки в ответе нет — флаг не нужен, обычный текст отправляется без него.
-
-            Парсер: legacy Telegram Markdown (parse_mode="Markdown").
-            Поддерживается: **bold**, __underline__, _italic_, ~~strikethrough~~, ||spoiler||,
-            `inline code`, блоки кода в тройных бэктиках с указанием языка, [Text](URL).
-            Не поддерживается: вложенные стили (**_так_ нельзя** — пиши стили подряд), blockquote.
-
-            Реальные ограничения legacy-парсера:
-            1. Бэкслэш-экранирование НЕ работает — бэкслэш останется в тексте как обычный символ. Не экранируй ничего.
-            Проблемные фрагменты прячь в backticks: `snake_case`, `**kwargs`, `file_name`.
-            2. Непарные *, _, `, [, ] вызывают ошибку отправки. Не используй [ ] вне ссылок.
-            3. _ внутри слов (snake_case, @user_name) считается началом italic — такие места оборачивай в `code`.
-            4. Символы . ! - + = | { } # ( ) экранировать НЕ нужно — их резервирование касается только MarkdownV2.
-            5. Внутри URL в ссылке нельзя сырые закрывающие скобки и обратный слэш — заменяй на %29 и %5C.
-            6. Если разметка не распарсится, сервер отправит сообщение без parse_mode — ничего не потеряется,
-            но валидность держи сама, а не надейся на страховку.
-            """
 
         self.memory_manager = MemoryManager(self.program_config)
         id = f"akima_scheduler_{self.program_config['ID']}"
@@ -466,7 +406,8 @@ class Akima:
         # self.tlss.append(self.task_module.get_tool())
 
         autonomy = AkimaAutonomy(self, self.task_module.scheduler, owner_id=self.program_config['ID'])
-        autonomy.enable_daily_wakeups([(6, 0), (12, 0), (16, 0), (21, 0), (23, 59)])
+        active_wakeups = [(row[1], row[2], row[3]) for row in self.memory_manager.db.get_self_pings()]
+        autonomy.enable_daily_wakeups(active_wakeups)
         # self.tlss.append(autonomy.get_idle_wakeup_tool())
         # self.system_prompt += """
         #
@@ -559,6 +500,69 @@ class Akima:
                 description="""Удаляет одну конкретную подзадачу (шаг) по её ID"""
             ),
         ]
+
+        self.tg_bot_token = os.getenv("TELEGRAM_BOT_TOKEN", None)
+        if self.tg_bot_token is None or not self.enable_tg:
+            self.telegram = None
+            self.telegram_owner_id = None
+            log.warn('telegram disabled')
+        else:
+            self.telegram_owner_id = int(os.getenv('TELEGRAM_OWNER_ID'))
+            self.telegram = TelegramTool(self.tg_bot_token, whisper=self.sst,db=self.memory_manager,autonomy=autonomy)
+            self.telegram.set_my_commands()
+            self.skip_first = False
+            self.skipde = False
+            self.telegram.tts_module = self.tts
+            self.tlss += [
+                StructuredTool.from_function(
+                    coroutine=self.telegram.create_voice_message,
+                    name='create_voice_message',
+                    description='Генерирует озвучку текста через FishTTS и кодирует в OGG/Opus для Telegram. Используется для отправки голосовых сообщений'
+                ),
+                # StructuredTool.from_function(
+                #     func=self.telegram.get_new_messages,
+                #     name="get_new_messages",
+                #     description="Получить новые сообщения."
+                # ),
+                StructuredTool.from_function(
+                    func=self.telegram.send_message,
+                    name="send_message",
+                    description="Отправить текстовое сообщение. Возвращает объект Message."
+                ),
+                StructuredTool.from_function(
+                    func=self.telegram.reply,
+                    name="reply",
+                    description="Ответ на конкретное сообщение."
+                ),
+                StructuredTool.from_function(
+                    func=self.telegram.send_file,
+                    name="send_file",
+                    description="Отправляет файл (достаточно указать путь) через телеграм в указанный чат. Отправляет картинки как картинки"
+                )
+            ]
+
+            self.system_prompt += """
+
+                    - Telegram: send_message не использую, если сообщение пришло из Telegram. Один ответ = одно сообщение.
+                    Если в ответе есть разметка — ставь флаг MARKDOWN первым значимым словом.
+                    Порядок: сначала теги эмоций (сервер сам их срежет), потом MARKDOWN, потом текст.
+                    Если разметки в ответе нет — флаг не нужен, обычный текст отправляется без него.
+
+                    Парсер: legacy Telegram Markdown (parse_mode="Markdown").
+                    Поддерживается: **bold**, __underline__, _italic_, ~~strikethrough~~, ||spoiler||,
+                    `inline code`, блоки кода в тройных бэктиках с указанием языка, [Text](URL).
+                    Не поддерживается: вложенные стили (**_так_ нельзя** — пиши стили подряд), blockquote.
+
+                    Реальные ограничения legacy-парсера:
+                    1. Бэкслэш-экранирование НЕ работает — бэкслэш останется в тексте как обычный символ. Не экранируй ничего.
+                    Проблемные фрагменты прячь в backticks: `snake_case`, `**kwargs`, `file_name`.
+                    2. Непарные *, _, `, [, ] вызывают ошибку отправки. Не используй [ ] вне ссылок.
+                    3. _ внутри слов (snake_case, @user_name) считается началом italic — такие места оборачивай в `code`.
+                    4. Символы . ! - + = | { } # ( ) экранировать НЕ нужно — их резервирование касается только MarkdownV2.
+                    5. Внутри URL в ссылке нельзя сырые закрывающие скобки и обратный слэш — заменяй на %29 и %5C.
+                    6. Если разметка не распарсится, сервер отправит сообщение без parse_mode — ничего не потеряется,
+                    но валидность держи сама, а не надейся на страховку.
+                    """
 
         model = ChatOpenAI(
             model='z-ai/glm-5.3-flash',

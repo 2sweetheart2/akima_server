@@ -3,6 +3,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional, Tuple, Sequence
+
 import pymysql
 
 from schemas import CalendarEvent, CalendarEventType, GoalStatus, Goal, SubTask, GoalCreate
@@ -18,6 +19,7 @@ STOPWORDS = {
 
 try:
     import pymorphy3
+
     _morph = pymorphy3.MorphAnalyzer()
     MORPH_BACKEND = "pymorphy2"
 except ImportError:
@@ -30,6 +32,7 @@ _SUFFIXES = (
     "ешь", "ишь", "ет", "ит", "ут", "ют", "ат", "ят", "ла", "ло", "ли",
     "на", "но", "ны", "ся", "сь", "а", "я", "о", "е", "у", "ю", "ь", "ы", "и",
 )
+
 
 def _normalize_word(word: str) -> str:
     w = word.lower().replace("ё", "е")
@@ -47,6 +50,7 @@ def _normalize_word(word: str) -> str:
                 return candidate
     return w
 
+
 def _tokenize(query: str) -> List[str]:
     """Токенизация запроса: чистые слова, без стоп-слов и мусора."""
     raw = re.findall(r"[a-zа-яё0-9]+", query.lower())
@@ -56,6 +60,7 @@ def _tokenize(query: str) -> List[str]:
             continue
         words.append(_normalize_word(w))
     return words
+
 
 def score_memory(row: Sequence, words: List[str]) -> float:
     """
@@ -87,8 +92,6 @@ def score_memory(row: Sequence, words: List[str]) -> float:
         score *= (0.8 + 0.4 * importance) * confidence
 
     return score
-
-
 
 
 class SQLiteStorage:
@@ -156,12 +159,10 @@ class SQLiteStorage:
             db.execute("DELETE FROM subtasks WHERE id = ?", (subtask_id,))
             db.commit()
 
-
     def delete_goal_db(self, goal_id: int):
         with self._connect() as db:
             db.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
             db.commit()
-
 
     def save_goal(self, goal_data: dict, subtasks: list, now_str: str) -> int:
         with self._connect() as db:
@@ -222,7 +223,6 @@ class SQLiteStorage:
                 WHERE id = ?
             """, (status, goal_id))
             db.commit()
-
 
     def get_last_check(self, now_str: str) -> str:
         with self._connect() as db:
@@ -287,7 +287,7 @@ class MySQLStorage:
         self._init_db()
 
     def _connect(self):
-        id =f"akima_checkpointer_{self.config['ID']}"
+        id = f"akima_checkpointer_{self.config['ID']}"
         if id.endswith("_804110948"):
             id = 'akima_checkpointer'
         return pymysql.connect(
@@ -342,17 +342,67 @@ class MySQLStorage:
                                     )
                                 """)
 
+                cursor.execute("""
+                                    CREATE TABLE IF NOT EXISTS self_pings (
+                                        id INT AUTO_INCREMENT PRIMARY KEY,
+                                        `hour` INT NOT NULL,
+                                        `minute` INT NOT NULL,
+                                        comment VARCHAR(1024) NOT NULL,
+                                        enabled BOOLEAN NOT NULL DEFAULT TRUE
+                                    )
+                                """)
+
+                default_pings = [
+                    (6, 0, "Автопинг 6:00"),
+                    (12, 0, "Автопинг 12:00"),
+                    (16, 0, "Автопинг 16:00"),
+                    (21, 0, "Автопинг 21:00"),
+                    (23, 59, "Автопинг 23:59")
+                ]
+
+                cursor.execute("SELECT COUNT(*) as count FROM self_pings")
+                row = cursor.fetchone()
+
+                if row and row[0] == 0:
+                    cursor.executemany("""
+                        INSERT INTO self_pings (`hour`, `minute`, comment) 
+                        VALUES (%s, %s, %s)
+                    """, default_pings)
+
+
+    def change_status_self_ping(self, id: int, enabled: bool):
+        with self._connect() as db:
+            with db.cursor() as cursor:
+                cursor.execute('UPDATE self_pings SET enabled=%s where id=%s', (enabled, id,))
+
+
+    def get_self_pings(self):
+        with self._connect() as db:
+            with db.cursor() as cursor:
+                cursor.execute('SELECT * FROM self_pings')
+                return cursor.fetchall()
+
+    def delete_self_ping(self, id):
+        with self._connect() as db:
+            with db.cursor() as cursor:
+                cursor.execute('DELETE FROM self_pings where id =%s', (id,))
+
+    def add_self_ping(self, hour, minute, comment="None"):
+        with self._connect() as db:
+            with db.cursor() as cursor:
+                cursor.execute('INSERT INTO self_pings (`hour`,`minute`,comment) VALUES (%s,%s,%s)',
+                               (hour, minute, comment,))
+                return cursor.lastrowid
+
     def delete_subtask_db(self, subtask_id: int):
         with self._connect() as db:
             with db.cursor() as cursor:
                 cursor.execute("DELETE FROM subtasks WHERE id = %s", (subtask_id,))
 
-
     def delete_goal_db(self, goal_id: int):
         with self._connect() as db:
             with db.cursor() as cursor:
                 cursor.execute("DELETE FROM goals WHERE id = %s", (goal_id,))
-
 
     def get_single_goal(self, goal_id: int) -> list:
         with self._connect() as db:
@@ -417,7 +467,6 @@ class MySQLStorage:
                     SET `status` = %s 
                     WHERE id = %s
                 """, (status, goal_id))
-
 
     def get_last_check(self, now_str: str) -> str:
         with self._connect() as db:
@@ -729,7 +778,3 @@ class MemoryManager:
         """Удаляет одну конкретную подзадачу (шаг) по её ID"""
         log.info(f"[MEMORY] Удаление подзадачи ID {subtask_id}")
         self.db.delete_subtask_db(subtask_id)
-
-
-
-

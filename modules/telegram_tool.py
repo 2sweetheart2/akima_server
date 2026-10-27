@@ -2,8 +2,8 @@ import asyncio
 import io
 import mimetypes
 import os
-import threading
 import re
+import threading
 import traceback
 from pathlib import Path
 from typing import Union
@@ -11,6 +11,8 @@ from typing import Union
 import requests
 from pydub import AudioSegment
 
+from memory.mmanager import MemoryManager
+from modules.autonomy_module import AkimaAutonomy
 from modules.rts.whisper import WhisperAudioProcessor
 from utils.idk import log
 from utils.paths import TELEGRAM_DOWNLOAD_PATH
@@ -18,7 +20,6 @@ from utils.paths import TELEGRAM_DOWNLOAD_PATH
 API_BASE = "https://api.telegram.org/bot{token}/{method}"
 LONG_POLL_TIMEOUT = 25  # сек, держим соединение открытым
 CHUNK_SIZE = 1 << 16
-
 
 # Теги-паузы: заменяются на знаки препинания
 PAUSE_TAGS = {
@@ -34,7 +35,7 @@ TTS_TAGS = ['happy', 'sad', 'angry', 'excited', 'calm', 'nervous', 'confident', 
             'jealous', 'envious', 'hopeful', 'optimistic', 'pessimistic', 'nostalgic', 'lonely', 'bored',
             'contemptuous', 'sympathetic', 'compassionate', 'determined', 'resigned', 'in a hurry tone', 'shouting',
             'screaming', 'whispering', 'soft tone', 'emphasis', 'laughing', 'chuckling', 'sobbing', 'crying loudly',
-            'sighing', 'groaning', 'panting', 'gasping', 'yawning', 'snoring', 'clear throat']
+            'sighing', 'groaning', 'panting', 'gasping', 'yawning', 'snoring', 'clear throat', 'amused', 'casual']
 
 # единый паттерн: сортируем по длине, чтобы long-break не конфликтовал с break
 _ALL = sorted(set(TTS_TAGS) | set(PAUSE_TAGS), key=len, reverse=True)
@@ -42,7 +43,6 @@ _TAG_RE = re.compile(
     r"\[(" + "|".join(re.escape(t) for t in _ALL) + r")\]",
     re.IGNORECASE,
 )
-
 
 _MD_V2_SPECIAL = re.compile(r'([_*\[\]()~`>#+\-=|{}.!\\])')
 
@@ -238,9 +238,61 @@ def escape_markdown(text: str) -> str:
     return text
 
 
+COMMANDS = {
+    "/start": "показать список команд",
+    "/help": "краткая справка (аналог /start)",
+    "/pings_list": "показать все настроенные автопинги",
+    "/pings_add": "добавить пинг: /pings_add HH:MM текст",
+    "/pings_remove": "удалить пинг: /pings_remove ID",
+    "/ping_id": "показать твой chat_id",
+}
+
+_COMMAND_RE = re.compile(r"^/(\w+)(?:@\w+)?(?:\s+(.*))?$", re.DOTALL)
+
+# Регистрация команд в меню бота (кнопка "Меню" у поля ввода)
+DEFAULT_COMMANDS = [
+    {"command": "start", "description": "Список команд"},
+    {"command": "pings_list", "description": "Мои автопинги"},
+    {"command": "pings_add", "description": "Добавить пинг: HH:MM текст"},
+    {"command": "pings_remove", "description": "Удалить пинг по ID"},
+    {"command": "ping_id", "description": "Мой chat_id"},
+]
+
+
+def pings_inline_keyboard(rows: list[dict]) -> list[list[dict]]:
+    """Inline-кнопки для UI пингов (callback_data вида ping:toggle:<id>)."""
+    kb = []
+    for r in rows:
+        state_emoji = "✅" if r.get("enabled", True) else "🚫"
+        kb.append([
+            {"text": f"{state_emoji} {r['time']} {r['text'][:20]}", "callback_data": f"ping:toggle:{r['id']}"},
+            {"text": "🗑", "callback_data": f"ping:delete:{r['id']}"},
+        ])
+    kb.append([{"text": "🔁 Обновить", "callback_data": "ping:refresh"}])
+    return kb
+
+
+def _fmt_pings_table(rows: list[dict]) -> str:
+    if not rows:
+        return "Пингов нет. Добавь: /pings_add HH:MM текст"
+
+    lines = ["Текущие автопинги:"]
+    for r in rows:
+        ping_id = r[0]
+        ping_text = r[3]
+        state = "вкл" if r[4] else "выкл"
+        hour = r[1]
+        minute = r[2]
+        ping_time = f"{hour:02d}:{minute:02d}"
+        lines.append(f"({ping_id}) {ping_time} — {ping_text} ({state})")
+
+    lines.append("Удалить: /pings_remove ID")
+    return "\n".join(lines)
+
+
 class TelegramTool:
     def __init__(self, token: str, transcriber=None, whisper: WhisperAudioProcessor = None,
-                 max_file_size: int = 50 * 1024 * 1024):
+                 max_file_size: int = 50 * 1024 * 1024, db: MemoryManager = None, autonomy: AkimaAutonomy = None):
         self.wishper = whisper
         self._typing_tasks = {}
         self.token = token
@@ -254,6 +306,8 @@ class TelegramTool:
         self.max_file_size = max_file_size
         self._media_groups = {}
         self.tts_module = None
+        self.db = db
+        self.autonomy = autonomy
 
     def _call(self, method: str, **params):
         url = API_BASE.format(token=self.token, method=method)
@@ -279,6 +333,28 @@ class TelegramTool:
             log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={escape_markdown_v2(text)}, {kwargs}')
 
             return self._call("sendMessage", chat_id=chat_id, text=escape_markdown_v2(text), **kwargs)
+        except Exception as e:
+            if isinstance(e, TelegramError) and "Bad Request: can't parse entities" in str(e):
+                try:
+                    kwargs.pop('parse_mode', None)
+                    log.warning(f"[TELEGRAM] Detected invalid Markdown syntax. {str(e)}")
+                    return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
+                except Exception as e2:
+                    log.warning("[TELEGRAM2]")
+                    traceback.print_exc()
+                    return str(e2)
+            log.warning("[TELEGRAM]")
+            traceback.print_exc()
+            return str(e)
+
+    async def a_send_message(self, chat_id: int | str, text: str, **kwargs) -> Union[str, dict]:
+        """Отправить текстовое сообщение. Возвращает объект Message."""
+        if isinstance(chat_id, str) and len(chat_id.split('-')) > 1:
+            return f'Chat id of telegram contains only numbers like 8638620007'
+        try:
+            log.info(f'[TELEGRAM ASYNC] SendMessage; chat_id={chat_id}, text={text}, {kwargs}')
+
+            return self._call("sendMessage", chat_id=chat_id, text=text, **kwargs)
         except Exception as e:
             if isinstance(e, TelegramError) and "Bad Request: can't parse entities" in str(e):
                 try:
@@ -496,6 +572,98 @@ class TelegramTool:
             if temp_voice_path.exists():
                 os.remove(temp_voice_path)
 
+    @staticmethod
+    def _parse_command(text: str) -> tuple[str | None, str]:
+        """'/pings_add 07:00 текст' -> ('pings_add', '07:00 текст')"""
+        m = _COMMAND_RE.match((text or "").strip())
+        if not m:
+            return None, ""
+        return m.group(1).lower(), (m.group(2) or "").strip()
+
+    async def _handle_command(self, msg: dict) -> bool:
+        """
+        Вызывается в polling-цикле ДО on_message.
+        True = команда съедена, Акиме не передавать.
+        """
+        text = (msg.get("text") or "").strip()
+        if not text.startswith("/"):
+            return False
+
+        name, args = self._parse_command(text)
+        if not name:
+            return False
+
+        chat_id = msg["chat_id"]
+        handler = getattr(self, f"_cmd_{name}", None)
+
+        # Неизвестная команда — пропускаем дальше к Акиме (вдруг она захочет ответить)
+        if handler is None:
+            await self.a_send_message(chat_id, f"Ошибка команды /{name}: такой команды не существует")
+            return True
+
+        try:
+            await handler(chat_id, args)
+        except Exception as e:
+            log.error(f"[TELEGRAM] command /{name} error: {e}")
+            traceback.print_exc()
+            await self.a_send_message(chat_id, f"Ошибка команды /{name}: {e}")
+        return True
+
+    async def _cmd_start(self, chat_id, args: str):
+        lines = ["Доступные команды:"]
+        lines += [f"{cmd} — {desc}" for cmd, desc in COMMANDS.items()]
+        await self.a_send_message(chat_id, "\n".join(lines))
+
+    async def _cmd_help(self, chat_id, args: str):
+        await self._cmd_start(chat_id, args)
+
+    async def _cmd_ping_id(self, chat_id, args: str):
+        await self.a_send_message(chat_id, f"Твой chat_id: {chat_id}")
+
+    async def _cmd_pings_list(self, chat_id, args: str):
+        if self.db is None:
+            await self.a_send_message(chat_id, "Пинг-модуль ещё не подключён к БД")
+            return
+        await self.a_send_message(chat_id, _fmt_pings_table(self.db.db.get_self_pings()))
+
+    async def _cmd_pings_add(self, chat_id, args: str):
+        parts = args.split(" ", 1)
+        print(parts)
+        if not re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", parts[0]):
+            await self.a_send_message(chat_id, "Формат: /pings_add HH:MM текст")
+            return
+        t= parts[0]
+        if len(parts)>1:
+            text = parts[1].strip()
+        else:
+            text = f"Автопинг {t}"
+        if self.db is None:
+            await self.a_send_message(chat_id, "Пинг-модуль ещё не подключён к БД")
+            return
+        hour, minute = t.split(":")
+        ping_id = self.db.db.add_self_ping(int(hour), int(minute), text)
+        active_wakeups = [(row[1], row[2], row[3]) for row in self.db.db.get_self_pings()]
+        self.autonomy.disable_daily_wakeups()
+        self.autonomy.enable_daily_wakeups(active_wakeups)
+        await self.a_send_message(chat_id, f"Пинг добавлен: [{ping_id}] {t} — {text}")
+
+    async def _cmd_pings_remove(self, chat_id, args: str):
+        if self.db is None:
+            await self.a_send_message(chat_id, "Пинг-модуль ещё не подключён к БД")
+            return
+        if not args.isdigit():
+            await self.a_send_message(chat_id, "Формат: /pings_remove ID (ID из /pings_list)")
+            return
+        ok = self.db.db.delete_self_ping(int(args))
+        active_wakeups = [(row[1], row[2], row[3]) for row in self.db.db.get_self_pings()]
+        self.autonomy.disable_daily_wakeups()
+        self.autonomy.enable_daily_wakeups(active_wakeups)
+        await self.a_send_message(chat_id, f"Пинг {args} удалён" if ok else f"Пинг {args} не найден")
+
+    def set_my_commands(self):
+        """Зарегистрировать команды в меню бота. Вызвать один раз при старте."""
+        return self._call("setMyCommands", commands=DEFAULT_COMMANDS)
+
     async def _parse_updates(self, updates) -> list[dict]:
         result = []
 
@@ -591,11 +759,15 @@ class TelegramTool:
                 updates = await loop.run_in_executor(
                     None, lambda: self.get_updates(timeout=LONG_POLL_TIMEOUT)
                 )
-                for msg in await  self._parse_updates(updates):
+                for msg in await self._parse_updates(updates):
                     if allowed_ids and msg["chat_id"] not in allowed_ids:
                         continue
 
                     try:
+                        # Команды перехватываются тем же ботом, до передачи Акиме
+                        if await self._handle_command(msg):
+                            continue
+
                         # Проверяем, принадлежит ли сообщение медиагруппе (альбому)
                         media_group_id = msg.get("media_group_id")
 
