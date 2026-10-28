@@ -1076,7 +1076,7 @@ class Akima:
                 *self.config.get("callbacks", []),
                 usage_callback,
             ],
-            "recursion_limit": 25,
+            "recursion_limit": 50,
         }
         # if not sub_agent:
         answer = await self.agent.ainvoke({"messages": content},
