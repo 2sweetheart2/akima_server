@@ -15,7 +15,7 @@ import langchain
 import psutil as psutil
 from deepagents.backends import StateBackend
 from langchain.agents import create_agent
-from langchain.agents.middleware import SummarizationMiddleware
+from langchain.agents.middleware import SummarizationMiddleware, ModelCallLimitMiddleware
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
@@ -901,6 +901,10 @@ class Akima:
                     backend=backend,
                     keep=("messages", 10),
                     idle_timeout_seconds=30 * 60,
+                ),
+                ModelCallLimitMiddleware(
+                    run_limit=5,
+                    exit_behavior="end",
                 )
             ]
         )
@@ -1072,6 +1076,7 @@ class Akima:
                 *self.config.get("callbacks", []),
                 usage_callback,
             ],
+            "recursion_limit": 25,
         }
         # if not sub_agent:
         answer = await self.agent.ainvoke({"messages": content},
