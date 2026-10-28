@@ -903,7 +903,7 @@ class Akima:
                     idle_timeout_seconds=30 * 60,
                 ),
                 ModelCallLimitMiddleware(
-                    run_limit=5,
+                    run_limit=12,
                     exit_behavior="end",
                 )
             ]
