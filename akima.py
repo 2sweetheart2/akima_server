@@ -27,6 +27,8 @@ from modules.github_module import GitHubModule
 from modules.internet import InternetSearch
 from modules.llm_scheduler import LLMSelfScheduler
 from modules.memory import AkimaMemoryManager
+from modules.middleware.idle_summarization import IdleSummarizationMiddleware
+from modules.middleware.token_usage_callback import TokenUsageCallback
 from modules.rts.fish_tts import FishTTS
 from modules.rts.whisper import WhisperAudioProcessor
 from modules.selftrigger import TimerManager
@@ -893,8 +895,14 @@ class Akima:
             response_format=AkimaResponse if self.enable_native_client else None,
             system_prompt=self.system_prompt,
             checkpointer=InMemorySaver(),
-            middleware=[SummarizationMiddleware(model=self.model, backend=backend,
-                                                trigger=("tokens", 70_000), keep=("messages", 10))],
+            middleware=[
+                IdleSummarizationMiddleware(
+                    model=self.model,
+                    backend=backend,
+                    keep=("messages", 10),
+                    idle_timeout_seconds=30 * 60,
+                )
+            ]
         )
         log.info('initialize cloud model...')
         serializable_events = [event.model_dump(mode="json") for event in self.memory_manager.get_calendar_events()]
@@ -1055,14 +1063,22 @@ class Akima:
             return answer
 
     async def send_message(self, content):
+        usage_callback = TokenUsageCallback()
 
+        # Сохраняем настройки твоего конфига и добавляем callback.
+        run_config = {
+            **self.config,
+            "callbacks": [
+                *self.config.get("callbacks", []),
+                usage_callback,
+            ],
+        }
         # if not sub_agent:
         answer = await self.agent.ainvoke({"messages": content},
-                                          config=self.config, timeout=120.0)
+                                          config=run_config, timeout=120.0)
         # else:
         #     answer = await self.discord_sub_agent.ainvoke({"messages": content},
         #                                                   config=self.config, timeout=120.0)
-
         if self.enable_native_client:
             structured = answer.get("structured_response")
             if structured is None:
@@ -1079,12 +1095,15 @@ class Akima:
         else:
             structured = answer["messages"][-1].content_blocks
             if len(structured) <= 0:
-                result = await self.agent.ainvoke({"messages": [
-                    {"role": "system", "content": f'Ты ничего не вернула!'}]}
+                result = await self.agent.ainvoke(
+                    {"messages": [{"role": "system", "content": "Ты ничего не вернула!"}]},
+                    config=run_config,
+                    timeout=120.0,
                 )
                 structured = result["messages"][-1].content_blocks
             if structured is None or len(structured) <= 0:
                 answer = "Не смогла сформировать ответ, повтори."
             else:
                 answer = structured[-1]['text']
+            usage_callback.log_summary()
             return answer
