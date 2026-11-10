@@ -762,7 +762,7 @@ class MemoryManager:
         end_window = now + timedelta(days=near_in_days)
 
         start_window_str = self.db.get_last_check(now.isoformat())
-        start_window_dt = datetime.fromisoformat(start_window_str) if not isinstance(start_window_str,datetime) else start_window_str
+        start_window_dt = datetime.fromisoformat(start_window_str) if isinstance(start_window_str,str) else start_window_str
         end_window_str = end_window.isoformat()
         rows = self.db.get_raw_events(start_window_str, end_window_str)
         current_events: list[CalendarEvent] = []
@@ -773,8 +773,8 @@ class MemoryManager:
             # Безопасно инициализируем модель Pydantic (он сам распарсит даты из ISO строк)
             base_event = CalendarEvent(
                 title=title,
-                start_datetime=datetime.fromisoformat(start_str) if not isinstance(start_str,datetime) else start_str,
-                end_datetime=datetime.fromisoformat(end_str) if not isinstance(end_str,datetime) else end_str,
+                start_datetime=datetime.fromisoformat(start_str) if isinstance(start_str,str) else start_str,
+                end_datetime=datetime.fromisoformat(end_str) if isinstance(end_str,str) else end_str,
                 recurrence=CalendarEventType(rec_value),
                 description=description,
                 recurrence_rule=rec_rule,
@@ -923,9 +923,9 @@ class MemoryManager:
                     Goal(
                         id=g_id,
                         title=g_title,
-                        deadline=datetime.fromisoformat(g_deadline) if not isinstance(g_deadline, datetime) else g_deadline,
+                        deadline=datetime.fromisoformat(g_deadline) if isinstance(g_deadline, str) else g_deadline,
                         status=GoalStatus(g_status),
-                        created_at=datetime.fromisoformat(g_created) if not isinstance(g_created,datetime) else g_created,
+                        created_at=datetime.fromisoformat(g_created) if isinstance(g_created,str) else g_created,
                         subtasks=subtasks_by_goal[g_id]
                     )
                 )
@@ -973,9 +973,9 @@ class MemoryManager:
         return Goal(
             id=g_id,
             title=g_title,
-            deadline=datetime.fromisoformat(g_deadline) if not isinstance(g_deadline,datetime) else g_deadline,
+            deadline=datetime.fromisoformat(g_deadline) if isinstance(g_deadline,str) else g_deadline,
             status=GoalStatus(g_status),
-            created_at=datetime.fromisoformat(g_created) if not isinstance(g_created,datetime) else g_created,
+            created_at=datetime.fromisoformat(g_created) if isinstance(g_created,str) else g_created,
             subtasks=subtasks
         )
 
