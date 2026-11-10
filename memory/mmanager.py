@@ -315,11 +315,24 @@ class SQLiteStorage:
             db.execute("DELETE FROM memories WHERE category = ? AND key = ?", (category, key))
             db.commit()
 
-    def get_all_memories(self):
+    def get_all_memories(self,order="DESC"):
         with self._connect() as db:
             return db.execute(
-                "SELECT id, category, key, value, importance, confidence FROM memories ORDER BY importance DESC").fetchall()
+                f"SELECT id, category, key, value, importance, confidence FROM memories ORDER BY importance {order}").fetchall()
 
+    def get_all_memories(self, order: str = "DESC"):
+        order = order.upper()
+
+        if order not in ("ASC", "DESC"):
+            raise ValueError("order должен быть ASC или DESC")
+
+        with self._connect() as db:
+            return db.execute(f"""
+                SELECT id, category, `key`, value,
+                       importance, confidence
+                FROM memories
+                ORDER BY updated_at {order}
+            """).fetchall()
 
 class MySQLStorage:
     """Стратегия работы с удаленной БД MySQL в Docker"""
@@ -436,6 +449,8 @@ class MySQLStorage:
         order = "ASC" if str(order).upper() == "ASC" else "DESC"
         if limit < 0 or offset < 0:
             return {"error": "limit/offset must be >= 0"}
+        if limit > 100:
+            return {"error":"limit must be less or equals 100"}
         limit = min(limit, 100)
 
         with self._connect() as db:
@@ -511,7 +526,7 @@ class MySQLStorage:
         :return: полная запись после апдейта либо {'error': str}
         """
 
-        if not id:
+        if id is None:
             return {"error": "id is required"}
 
         updates: dict[str, Any] = {}
@@ -519,7 +534,9 @@ class MySQLStorage:
             local = locals().get(field)
             if local is not None:
                 updates[field] = str(local) if field not in ['importance','confidence'] else float(local)
-
+        if len(updates) == 0:
+            return {"error":"nothing to update"}
+        updates["updated_at"] = datetime.now(ZN)
         if not updates:
             return {"error": "nothing to update: pass at least one field"}
 

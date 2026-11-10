@@ -45,7 +45,6 @@ langchain.debug = True
 class Akima:
 
     def __init__(self, api_key, api_url, config={}):
-        self.ZN = ZoneInfo("Europe/Moscow")
         self.api_key = api_key
         self.api_url = api_url
 
