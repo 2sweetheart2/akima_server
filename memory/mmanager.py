@@ -361,15 +361,15 @@ class MySQLStorage:
                     CREATE TABLE IF NOT EXISTS memories (
                         id INT AUTO_INCREMENT PRIMARY KEY, category VARCHAR(255) NOT NULL, `key` VARCHAR(255) NOT NULL, value TEXT NOT NULL,
                         importance REAL NOT NULL DEFAULT 0.5, confidence REAL NOT NULL DEFAULT 1.0,
-                        created_at VARCHAR(255) NOT NULL, updated_at VARCHAR(255) NOT NULL, UNIQUE(category, `key`)
+                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP , updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP , UNIQUE(category, `key`)
                     )""")
                 cursor.execute("""
                     CREATE TABLE IF NOT EXISTS triggers (
-                        id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(255) NOT NULL, datetime VARCHAR(255) NOT NULL, message TEXT NOT NULL, save INT NOT NULL DEFAULT 1
+                        id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(255) NOT NULL, datetime DATETIME NOT NULL, message TEXT NOT NULL, save INT NOT NULL DEFAULT 1
                     )""")
                 cursor.execute("""
                     CREATE TABLE IF NOT EXISTS calendar (
-                        id INT AUTO_INCREMENT PRIMARY KEY, title VARCHAR(255) NOT NULL, start_datetime VARCHAR(255) NOT NULL, end_datetime VARCHAR(255),
+                        id INT AUTO_INCREMENT PRIMARY KEY, title VARCHAR(255) NOT NULL, start_datetime DATETIME NOT NULL , end_datetime DATETIME,
                         recurrence VARCHAR(50) NOT NULL DEFAULT 'none', description TEXT, recurrence_rule VARCHAR(255)
                     )""")
                 cursor.execute("""
@@ -380,9 +380,9 @@ class MySQLStorage:
                                     CREATE TABLE IF NOT EXISTS goals (
                                         id INT AUTO_INCREMENT PRIMARY KEY,
                                         title VARCHAR(255) NOT NULL,
-                                        deadline VARCHAR(255) DEFAULT NULL,
+                                        deadline DATETIME DEFAULT NULL,
                                         `status` VARCHAR(50) NOT NULL DEFAULT 'active',
-                                        created_at VARCHAR(255) NOT NULL
+                                        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP 
                                     )
                                 """)
 
@@ -894,44 +894,47 @@ class MemoryManager:
         return self.db.save_goal(goal_data, subtasks, now_str)
 
     def get_goals(self) -> List[Goal]:
-        """Выгружает все цели со всеми подзадачами из БД и собирает их в модели Pydantic"""
-        goals_rows, subtasks_rows = self.db.get_all_goals()
+        try:
+            """Выгружает все цели со всеми подзадачами из БД и собирает их в модели Pydantic"""
+            goals_rows, subtasks_rows = self.db.get_all_goals()
 
-        # Группируем подзадачи по их goal_id
-        from collections import defaultdict
-        subtasks_by_goal = defaultdict(list)
+            # Группируем подзадачи по их goal_id
+            from collections import defaultdict
+            subtasks_by_goal = defaultdict(list)
 
-        for sub_row in subtasks_rows:
-            s_id, g_id, s_title, s_done, s_pos = sub_row
-            subtasks_by_goal[g_id].append(
-                SubTask(
-                    id=s_id,
-                    goal_id=g_id,
-                    title=s_title,
-                    done=bool(s_done),
-                    position=s_pos
+            for sub_row in subtasks_rows:
+                s_id, g_id, s_title, s_done, s_pos = sub_row
+                subtasks_by_goal[g_id].append(
+                    SubTask(
+                        id=s_id,
+                        goal_id=g_id,
+                        title=s_title,
+                        done=bool(s_done),
+                        position=s_pos
+                    )
                 )
-            )
 
-        # Собираем итоговый список моделей Goal
-        result_goals = []
-        for g_row in goals_rows:
-            g_id, g_title, g_deadline, g_status, g_created = g_row
+            # Собираем итоговый список моделей Goal
+            result_goals = []
+            for g_row in goals_rows:
+                g_id, g_title, g_deadline, g_status, g_created = g_row
 
-            result_goals.append(
-                Goal(
-                    id=g_id,
-                    title=g_title,
-                    deadline=datetime.fromisoformat(g_deadline) if g_deadline else None,
-                    status=GoalStatus(g_status),
-                    created_at=datetime.fromisoformat(g_created),
-                    subtasks=subtasks_by_goal[g_id]
+                result_goals.append(
+                    Goal(
+                        id=g_id,
+                        title=g_title,
+                        deadline=datetime.fromisoformat(g_deadline) if not isinstance(g_deadline, datetime) else g_deadline,
+                        status=GoalStatus(g_status),
+                        created_at=datetime.fromisoformat(g_created),
+                        subtasks=subtasks_by_goal[g_id]
+                    )
                 )
-            )
 
-        # Сортируем цели: сначала новые
-        result_goals.sort(key=lambda x: x.created_at, reverse=True)
-        return result_goals
+            # Сортируем цели: сначала новые
+            result_goals.sort(key=lambda x: x.created_at, reverse=True)
+            return result_goals
+        except Exception as e:
+            return {"error":str(e)}
 
     def toggle_subtask(self, subtask_id: int, done: bool):
         """Переключает статус выполнения конкретного шага (подзадачи)"""
