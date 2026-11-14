@@ -106,79 +106,91 @@ class AkimaMemoryManager:
         return target_path
 
     def get_files(self, custom_folder: Optional[str] = None, include_dirs: bool = False, only_dirs: bool = False) -> \
-    List[str]:
+            List[str]:
         """Возвращает список файлов. Можно передать custom_folder из разрешенных.
         :param custom_folder: Внешняя разрешенная папка (если None, сканирует akima_folder).
         :param include_dirs: Если True, в массив добавятся и пути к папкам.
         :param only_dirs: Если True, метод вернет ТОЛЬКО папки, проигнорировав файлы.
         """
-        log.info('[MEMORY MANAGER] Get files command.')
-        folder_to_scan = os.path.abspath(custom_folder) if custom_folder else self.akima_folder
-        self._resolve_and_check_rights(folder_to_scan, "read")
+        try:
+            log.info('[MEMORY MANAGER] Get files command.')
+            folder_to_scan = os.path.abspath(custom_folder) if custom_folder else self.akima_folder
+            self._resolve_and_check_rights(folder_to_scan, "read")
 
-        results = []
-        for root, dirs, files in os.walk(folder_to_scan):
-            # 1. Если нужны папки
-            if include_dirs or only_dirs:
-                for d in dirs:
-                    full_dir_path = os.path.join(root, d)
-                    # Считаем относительный путь от корня сканирования
-                    rel_dir_path = os.path.relpath(full_dir_path, folder_to_scan)
-                    # Добавляем косую черту в конец, чтобы визуально отличать папку от файла
-                    results.append(full_dir_path + os.sep)
+            results = []
+            for root, dirs, files in os.walk(folder_to_scan):
+                # 1. Если нужны папки
+                if include_dirs or only_dirs:
+                    for d in dirs:
+                        full_dir_path = os.path.join(root, d)
+                        # Считаем относительный путь от корня сканирования
+                        rel_dir_path = os.path.relpath(full_dir_path, folder_to_scan)
+                        # Добавляем косую черту в конец, чтобы визуально отличать папку от файла
+                        results.append(full_dir_path + os.sep)
 
-            # 2. Если нужны файлы (и не включен режим "только папки")
-            if not only_dirs:
-                for file in files:
-                    full_file_path = os.path.join(root, file)
-                    rel_file_path = os.path.relpath(full_file_path, folder_to_scan)
-                    results.append(full_file_path)
+                # 2. Если нужны файлы (и не включен режим "только папки")
+                if not only_dirs:
+                    for file in files:
+                        full_file_path = os.path.join(root, file)
+                        rel_file_path = os.path.relpath(full_file_path, folder_to_scan)
+                        results.append(full_file_path)
 
-        # Сортируем для красивого и предсказуемого вывода
-        return sorted(results)
+            # Сортируем для красивого и предсказуемого вывода
+            return sorted(results)
+        except Exception as e:
+            return {"error": str(e)}
 
     def create_file(self, file_path: str, file_name: str, file_content: Union[str, bytes]) -> str:
         """Создает файл, если у папки есть права на 'write'"""
-        target_dir = self._safe_path("write", file_path)
-        os.makedirs(target_dir, exist_ok=True)
-        log.info(f'[MEMORY MANAGER] Create file command ({file_path}/{file_name}). ')
-        full_filepath = self._safe_path("write", file_path, file_name)
+        try:
+            target_dir = self._safe_path("write", file_path)
+            os.makedirs(target_dir, exist_ok=True)
+            log.info(f'[MEMORY MANAGER] Create file command ({file_path}/{file_name}). ')
+            full_filepath = self._safe_path("write", file_path, file_name)
 
-        mode = 'wb' if isinstance(file_content, bytes) else 'w'
-        encoding = None if isinstance(file_content, bytes) else 'utf-8'
+            mode = 'wb' if isinstance(file_content, bytes) else 'w'
+            encoding = None if isinstance(file_content, bytes) else 'utf-8'
 
-        with open(full_filepath, mode, encoding=encoding) as f:
-            f.write(file_content)
+            with open(full_filepath, mode, encoding=encoding) as f:
+                f.write(file_content)
 
-        return full_filepath
+            return full_filepath
+        except Exception as e:
+            return {"error": str(e)}
 
     def delete_file(self, file_path: str, file_name: Optional[str] = None) -> bool:
         """Удаляет файл или папку, если у нее есть права на 'delete'"""
-        target = self._safe_path("delete", file_path, file_name)
-        log.info(f'[MEMORY MANAGER] Delete file command ({file_path}/{file_name}). ')
-        if not os.path.exists(target):
-            return False
+        try:
+            target = self._safe_path("delete", file_path, file_name)
+            log.info(f'[MEMORY MANAGER] Delete file command ({file_path}/{file_name}). ')
+            if not os.path.exists(target):
+                return False
 
-        if os.path.isdir(target):
-            shutil.rmtree(target)
-        else:
-            os.remove(target)
-        return True
+            if os.path.isdir(target):
+                shutil.rmtree(target)
+            else:
+                os.remove(target)
+            return True
+        except Exception as e:
+            return {"error": str(e)}
 
     def read_data_from_file(self, file_path: str, file_name: str, as_bytes: bool = False) -> Optional[
         Union[str, bytes]]:
         """Читает файл, если у папки есть права на 'read'"""
-        log.info(f'[MEMORY MANAGER] Read file command ({file_path}/{file_name}). ')
-        full_filepath = self._safe_path("read", file_path, file_name)
+        try:
+            log.info(f'[MEMORY MANAGER] Read file command ({file_path}/{file_name}). ')
+            full_filepath = self._safe_path("read", file_path, file_name)
 
-        if not os.path.exists(full_filepath) or os.path.isdir(full_filepath):
-            return None
+            if not os.path.exists(full_filepath) or os.path.isdir(full_filepath):
+                return None
 
-        mode = 'rb' if as_bytes else 'r'
-        encoding = None if as_bytes else 'utf-8'
+            mode = 'rb' if as_bytes else 'r'
+            encoding = None if as_bytes else 'utf-8'
 
-        with open(full_filepath, mode, encoding=encoding) as f:
-            return f.read()
+            with open(full_filepath, mode, encoding=encoding) as f:
+                return f.read()
+        except Exception as e:
+            return {"error": str(e)}
 
 
 if __name__ == "__main__":

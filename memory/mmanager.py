@@ -112,6 +112,7 @@ ALLOWED_UPDATE_FIELDS = ("value", "key", "category", "importance", "confidence")
 
 TRUNCATE_LEN = 120  # длина усечённого value в листинге
 
+
 def _record_view(row: dict, full_value: bool = False) -> dict:
     """Форматирует строку БД в публичный вид записи."""
     value = row.get("value") or ""
@@ -131,10 +132,12 @@ def _record_view(row: dict, full_value: bool = False) -> dict:
         view["value_len"] = len(value)
     return view
 
+
 def _fetch_all(cur, sql: str, params: tuple) -> list[dict]:
     cur.execute(sql, params)
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row)) for row in cur.fetchall()]
+
 
 class SQLiteStorage:
     """Стратегия работы с локальной БД SQLite"""
@@ -315,7 +318,7 @@ class SQLiteStorage:
             db.execute("DELETE FROM memories WHERE category = ? AND key = ?", (category, key))
             db.commit()
 
-    def get_all_memories(self,order="DESC"):
+    def get_all_memories(self, order="DESC"):
         with self._connect() as db:
             return db.execute(
                 f"SELECT id, category, key, value, importance, confidence FROM memories ORDER BY importance {order}").fetchall()
@@ -334,11 +337,13 @@ class SQLiteStorage:
                 ORDER BY updated_at {order}
             """).fetchall()
 
+
 class MySQLStorage:
     """Стратегия работы с удаленной БД MySQL в Docker"""
 
     def __init__(self, config: dict):
         self.config = config
+        self.embending: 'EmbeddingIndex' = None
         self._init_db()
 
     def _connect(self):
@@ -450,7 +455,7 @@ class MySQLStorage:
         if limit < 0 or offset < 0:
             return {"error": "limit/offset must be >= 0"}
         if limit > 100:
-            return {"error":"limit must be less or equals 100"}
+            return {"error": "limit must be less or equals 100"}
         limit = min(limit, 100)
 
         with self._connect() as db:
@@ -505,6 +510,15 @@ class MySQLStorage:
 
                 return {"records": records, "counters": counters}
 
+    def memory_search(self, query, count: int = 5):
+        """
+        Семантический поиск записей в бд с использованием multilanguage-e5-small
+        :param query: строка по которой будет поиск
+        :param count: количество ответов
+        :return [(text,goal_percent)...]
+        """
+        return self.embending.search(query, top_k=count)
+
     # ---------------------------------------------------------------------------
     # memory_update
     # ---------------------------------------------------------------------------
@@ -533,23 +547,22 @@ class MySQLStorage:
         for field in ALLOWED_UPDATE_FIELDS:
             local = locals().get(field)
             if local is not None:
-                updates[field] = str(local) if field not in ['importance','confidence'] else float(local)
+                updates[field] = str(local) if field not in ['importance', 'confidence'] else float(local)
         if len(updates) == 0:
-            return {"error":"nothing to update"}
-        updates["updated_at"] = datetime.now(ZN)
+            return {"error": "nothing to update"}
         if not updates:
             return {"error": "nothing to update: pass at least one field"}
 
         with self._connect() as db:
             with db.cursor() as cur:
-
                 # существует ли запись — сразу честная ошибка, не молчаливый null
                 cur.execute(f"SELECT COUNT(*) FROM {TABLE} WHERE {COLUMN_ALIASES['id']} = %s", (id,))
                 if cur.fetchone()[0] == 0:
                     cur.close()
                     return {"error": f"record with id={id} not found"}
 
-                set_sql = ", ".join(f"{COLUMN_ALIASES[f]} = %s" for f in updates)
+                set_sql = ", ".join(f"`{COLUMN_ALIASES[f]}` = %s" for f in updates)
+
                 sql = (
                     f"UPDATE {TABLE} SET {set_sql}, "
                     f"{COLUMN_ALIASES['updated_at']} = NOW() "
@@ -563,18 +576,29 @@ class MySQLStorage:
                 row = dict(zip(cols, cur.fetchone()))
 
                 cur.close()
-                return _record_view(row, full_value=True)
+                r = _record_view(row, full_value=True)
+                self.embending.update({"id": r['id'], "text": r['value']})
+                return r
 
     def change_status_self_ping(self, id: int, enabled: bool):
         with self._connect() as db:
             with db.cursor() as cursor:
                 cursor.execute('UPDATE self_pings SET enabled=%s where id=%s', (enabled, id,))
 
-
     def get_self_pings(self):
         with self._connect() as db:
             with db.cursor() as cursor:
                 cursor.execute('SELECT * FROM self_pings')
+                return cursor.fetchall()
+
+    def get_by_ids(self, ids):
+        with self._connect() as db:
+            with db.cursor() as cursor:
+                placeholders = ', '.join(['%s'] * len(ids))
+                cursor.execute(
+                    f'SELECT id, value FROM memories WHERE id IN ({placeholders})',
+                    ids
+                )
                 return cursor.fetchall()
 
     def delete_self_ping(self, id):
@@ -718,12 +742,22 @@ class MySQLStorage:
                 """, (category, key))
 
                 # 3. Возвращаем результат (в виде словаря или кортежа, зависит от настройки курсора)
-                return cursor.fetchone()
+                r = cursor.fetchone()
+                self.embending.add([{"id": r[0], "text": r[3]}])
+                row = dict(zip(cols, cur.fetchone()))
+                return _record_view(row, True)
 
     def forget(self, category: str, key: str):
         with self._connect() as db:
             with db.cursor() as cursor:
-                cursor.execute("DELETE FROM memories WHERE category = %s AND `key` = %s", (category, key))
+                cursor.execute("SELECT id FROM memories WHERE `category` = %s AND `key` = %s", (category, key))
+                ids = [r[0] for r in cursor.fetchall()]
+                if not ids:
+                    return
+                self.embending.delete(ids)
+                placeholders = ', '.join(['%s'] * len(ids))
+                cursor.execute(f"DELETE FROM memories WHERE id IN ({placeholders})", ids)
+                db.commit()
 
     def get_all_memories(self, order: str = "DESC"):
         order = order.upper()
@@ -753,8 +787,8 @@ class MemoryManager:
             log.info("MemoryManager: инициализация удаленного MySQL")
             self.db = MySQLStorage(config)
 
-
-
+    def add_embedding(self, embending: 'EmbeddingIndex'):
+        self.db.embending = embending
 
     def get_calendar_events(self, near_in_days: int = 7) -> list[CalendarEvent]:
         """Получает список всех событий (включая их повторения), которые произойдут в ближайшие N дней."""
@@ -762,7 +796,8 @@ class MemoryManager:
         end_window = now + timedelta(days=near_in_days)
 
         start_window_str = self.db.get_last_check(now.isoformat())
-        start_window_dt = datetime.fromisoformat(start_window_str) if isinstance(start_window_str,str) else start_window_str
+        start_window_dt = datetime.fromisoformat(start_window_str) if isinstance(start_window_str,
+                                                                                 str) else start_window_str
         end_window_str = end_window.isoformat()
         rows = self.db.get_raw_events(start_window_str, end_window_str)
         current_events: list[CalendarEvent] = []
@@ -773,8 +808,8 @@ class MemoryManager:
             # Безопасно инициализируем модель Pydantic (он сам распарсит даты из ISO строк)
             base_event = CalendarEvent(
                 title=title,
-                start_datetime=datetime.fromisoformat(start_str) if isinstance(start_str,str) else start_str,
-                end_datetime=datetime.fromisoformat(end_str) if isinstance(end_str,str) else end_str,
+                start_datetime=datetime.fromisoformat(start_str) if isinstance(start_str, str) else start_str,
+                end_datetime=datetime.fromisoformat(end_str) if isinstance(end_str, str) else end_str,
                 recurrence=CalendarEventType(rec_value),
                 description=description,
                 recurrence_rule=rec_rule,
@@ -925,7 +960,7 @@ class MemoryManager:
                         title=g_title,
                         deadline=datetime.fromisoformat(g_deadline) if isinstance(g_deadline, str) else g_deadline,
                         status=GoalStatus(g_status),
-                        created_at=datetime.fromisoformat(g_created) if isinstance(g_created,str) else g_created,
+                        created_at=datetime.fromisoformat(g_created) if isinstance(g_created, str) else g_created,
                         subtasks=subtasks_by_goal[g_id]
                     )
                 )
@@ -934,7 +969,7 @@ class MemoryManager:
             result_goals.sort(key=lambda x: x.created_at, reverse=True)
             return result_goals
         except Exception as e:
-            return {"error":str(e)}
+            return {"error": str(e)}
 
     def toggle_subtask(self, subtask_id: int, done: bool):
         """Переключает статус выполнения конкретного шага (подзадачи)"""
@@ -973,9 +1008,9 @@ class MemoryManager:
         return Goal(
             id=g_id,
             title=g_title,
-            deadline=datetime.fromisoformat(g_deadline) if isinstance(g_deadline,str) else g_deadline,
+            deadline=datetime.fromisoformat(g_deadline) if isinstance(g_deadline, str) else g_deadline,
             status=GoalStatus(g_status),
-            created_at=datetime.fromisoformat(g_created) if isinstance(g_created,str) else g_created,
+            created_at=datetime.fromisoformat(g_created) if isinstance(g_created, str) else g_created,
             subtasks=subtasks
         )
 

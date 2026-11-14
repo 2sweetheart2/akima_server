@@ -9,13 +9,12 @@ import re
 import subprocess
 import traceback
 import uuid
-from zoneinfo import ZoneInfo
 
 import langchain
 import psutil as psutil
 from deepagents.backends import StateBackend
 from langchain.agents import create_agent
-from langchain.agents.middleware import SummarizationMiddleware, ModelCallLimitMiddleware
+from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
@@ -23,6 +22,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from memory.mmanager import MemoryManager
 from modules.autonomy_module import AkimaAutonomy
 from modules.discord_listener import DiscordAkimaFilter
+from modules.embedding import EmbeddingIndex
 from modules.github_module import GitHubModule
 from modules.internet import InternetSearch
 from modules.llm_scheduler import LLMSelfScheduler
@@ -52,7 +52,10 @@ class Akima:
         self.program_config = config
         self.dev = self.program_config['dev']
 
+        self.recursion_limit = 150
+
         self.checkpointer = None
+        hard_reset_npz = False
 
         self.enable_internet = True
         self.enable_calendary = True
@@ -405,6 +408,18 @@ class Akima:
             f"mysql+pymysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}/{id}",
             self)
         # self.tlss.append(self.task_module.get_tool())
+        npz_file = os.path.join(akima_db_folder, "db_emb.npz")
+        self.embedding = EmbeddingIndex("intfloat/multilingual-e5-small", self.memory_manager, npz_file)
+        self.memory_manager.add_embedding(self.embedding)
+        if not os.path.exists(npz_file) or hard_reset_npz:
+            db_rows = []
+            for r in self.memory_manager.db.get_all_memories():
+                db_rows.append({"id": r[0], "text": r[3]})
+            self.embedding.rebuild(db_rows)
+            log.info("[EMBEDDING] Npz build success!")
+        else:
+            self.embedding.load()
+            log.info("[EMBEDDING] success loaded!")
 
         autonomy = AkimaAutonomy(self, self.task_module.scheduler, owner_id=self.program_config['ID'])
         active_wakeups = [(row[1], row[2], row[3]) for row in self.memory_manager.db.get_self_pings()]
@@ -437,7 +452,7 @@ class Akima:
                 description="Получение списка self pings которыми управляет пользователь"
             ),
             self.memory_manager.db.memory_update,
-            self.memory_manager.db.memory_inspect,
+            self.memory_manager.db.memory_search,
             StructuredTool.from_function(
                 func=self.memory_manager.search,
                 name="long_memory_search",
@@ -1075,7 +1090,7 @@ class Akima:
                 *self.config.get("callbacks", []),
                 usage_callback,
             ],
-            "recursion_limit": 50,
+            "recursion_limit": self.recursion_limit,
         }
         # if not sub_agent:
         answer = await self.agent.ainvoke({"messages": content},

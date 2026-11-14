@@ -9,4 +9,5 @@ services:
       - .env.prod
     volumes:
       - ./akima_folder:/app/akima_folder
+      - ./data:/app/data
     restart: unless-stopped
