@@ -744,6 +744,7 @@ class MySQLStorage:
                 # 3. Возвращаем результат (в виде словаря или кортежа, зависит от настройки курсора)
                 r = cursor.fetchone()
                 self.embending.add([{"id": r[0], "text": r[3]}])
+                cols = [d[0] for d in cur.description]
                 row = dict(zip(cols, cur.fetchone()))
                 return _record_view(row, True)
 
