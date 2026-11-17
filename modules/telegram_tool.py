@@ -327,7 +327,9 @@ class TelegramTool:
 
         text = sanitize_tts_tags(text)
         if isinstance(chat_id, str) and len(chat_id.split('-')) > 1:
-            return f'Chat id of telegram contains only numbers like 8638620007'
+            return {"error":'Chat id of telegram contains only numbers like 8638620007'}
+        if len(text) > 4096:
+            return {"error":"message len more than 4096"}
         try:
             kwargs["parse_mode"] = "MarkdownV2"
             log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={escape_markdown_v2(text)}, {kwargs}')

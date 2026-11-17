@@ -517,7 +517,36 @@ class MySQLStorage:
         :param count: количество ответов
         :return [(text,goal_percent)...]
         """
-        return self.embending.search(query, top_k=count)
+        results = self.embending.search(query, top_k=count)
+        top_score = results[0][1] if results else 0.0
+        if top_score >= 0.85:
+            return results
+        kw_results = self._keyword_fallback(query, count)
+        return self._merge(results, kw_results, count)
+
+    def _keyword_fallback(self, query, count):
+        """Тупой поиск по подстроке/токенам. Возвращает тот же формат."""
+
+        tokens = query.lower().split()
+        scored = []
+        for rec in self.get_all_memories():  # id, text
+            text = rec[3].lower()
+            hits = sum(1 for t in tokens if t in text)
+            if hits > 0:
+                scored.append((hits, rec[3]))
+            scored.sort(key=lambda x: -x[0])
+            return [(t, min(0.99, h / max(len(tokens), 1)))
+                    for h, t in scored[:count]]
+
+    def _merge(self, sem, kw, count):
+        """Интерливинг: семантика первая, дубли по text убираем."""
+        seen, merged = set(), []
+        for pair in (sem, kw):
+            for text, score in pair:
+                if text not in seen:
+                    seen.add(text)
+                merged.append((text, score))
+        return merged[:count]
 
     # ---------------------------------------------------------------------------
     # memory_update
@@ -744,8 +773,8 @@ class MySQLStorage:
                 # 3. Возвращаем результат (в виде словаря или кортежа, зависит от настройки курсора)
                 r = cursor.fetchone()
                 self.embending.add([{"id": r[0], "text": r[3]}])
-                cols = [d[0] for d in cur.description]
-                row = dict(zip(cols, cur.fetchone()))
+                cols = [d[0] for d in cursor.description]
+                row = dict(zip(cols, cursor.fetchone()))
                 return _record_view(row, True)
 
     def forget(self, category: str, key: str):
