@@ -454,16 +454,6 @@ class Akima:
             self.memory_manager.db.memory_update,
             self.memory_manager.db.memory_search,
             StructuredTool.from_function(
-                func=self.memory_manager.search,
-                name="long_memory_search",
-                description="Ищет информацию в долговременной памяти Акимы. Можно указать DESC или ASC которые работают по времени обновлению строк"
-            ),
-            StructuredTool.from_function(
-                func=self.memory_manager.get_memory_rows_count,
-                name="get_rows_count",
-                description="Получает число всех строк в памяти"
-            ),
-            StructuredTool.from_function(
                 func=self.memory_manager.remember,
                 name="long_memory_remember",
                 description="""
@@ -922,19 +912,19 @@ class Akima:
             ]
         )
         log.info('initialize cloud model...')
-        serializable_events = [event.model_dump(mode="json") for event in self.memory_manager.get_calendar_events()]
-
-        data = {
-            'current_datetime': datetime.datetime.now(ZN).isoformat(),
-            'events': serializable_events
-        }
-
-        response = await self.send_system_message(
-            f"{json.dumps(data)} .this is a init message to load all system. First, you must load all information from your memory and save to short term memory information what you think is necessery, like user name end etc. You can do what u want now, like load something from logn term memory calling `memory_recall` or files. Please, return default AkimaResponse wuth no text but with emotional")
-        if isinstance(response, AkimaResponse):
-            return response.answer_parts
-        else:
-            return response
+        # serializable_events = [event.model_dump(mode="json") for event in self.memory_manager.get_calendar_events()]
+        #
+        # data = {
+        #     'current_datetime': datetime.datetime.now(ZN).isoformat(),
+        #     'events': serializable_events
+        # }
+        #
+        # response = await self.send_system_message(
+        #     f"{json.dumps(data)} .this is a init message to load all system. First, you must load all information from your memory and save to short term memory information what you think is necessery, like user name end etc. You can do what u want now, like load something from logn term memory calling `memory_recall` or files. Please, return default AkimaResponse wuth no text but with emotional")
+        # if isinstance(response, AkimaResponse):
+        #     return response.answer_parts
+        # else:
+        #     return response
 
     async def _extract_text_stream(self, prompt: str):
         """
@@ -1050,9 +1040,18 @@ class Akima:
         }
 
     async def send_system_message(self, content):
+        usage_callback = TokenUsageCallback()
+        run_config = {
+            **self.config,
+            "callbacks": [
+                *self.config.get("callbacks", []),
+                usage_callback,
+            ],
+            "recursion_limit": self.recursion_limit,
+        }
         answer = await self.agent.ainvoke(
             {"messages": [{"role": "system", "content": f'[{json.dumps(self.generate_info_data())}] ' + content}]},
-            config=self.config, timeout=120.0)
+            config=run_config, timeout=120.0)
         if self.enable_native_client:
             structured = answer.get("structured_response")
             if structured is None:
@@ -1077,6 +1076,12 @@ class Akima:
                 answer = "Не смогла сформировать ответ, повтори."
             else:
                 answer = structured[-1]['text']
+            usage_callback.log_summary()
+
+            self.memory_manager.save_cost_snapshot(
+                usage_callback,
+                request_id=None
+            )
             return answer
 
     async def send_message(self, content):
@@ -1124,4 +1129,9 @@ class Akima:
             else:
                 answer = structured[-1]['text']
             usage_callback.log_summary()
+
+            self.memory_manager.save_cost_snapshot(
+                usage_callback,
+                request_id=None
+            )
             return answer

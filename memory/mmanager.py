@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional, Tuple, Sequence, Any
@@ -137,6 +138,16 @@ def _fetch_all(cur, sql: str, params: tuple) -> list[dict]:
     cur.execute(sql, params)
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def rows_to_dict(cursor, rows):
+    columns = [column[0] for column in cursor.description]
+    return [dict(zip(columns, row)) for row in rows]
+
+
+def row_to_dict(cursor, row):
+    columns = [column[0] for column in cursor.description]
+    return dict(zip(columns, row)) if row else {}
 
 
 class SQLiteStorage:
@@ -412,6 +423,41 @@ class MySQLStorage:
                                     )
                                 """)
 
+                cursor.execute("""
+                    
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+
+    request_id VARCHAR(64) NOT NULL,
+    generation_id VARCHAR(128) UNIQUE,
+
+    model VARCHAR(255) NOT NULL,
+    provider VARCHAR(100) NOT NULL,
+
+    input_tokens BIGINT UNSIGNED DEFAULT 0,
+    output_tokens BIGINT UNSIGNED DEFAULT 0,
+    total_tokens BIGINT UNSIGNED DEFAULT 0,
+
+    cached_tokens BIGINT UNSIGNED DEFAULT 0,
+    reasoning_tokens BIGINT UNSIGNED DEFAULT 0,
+
+    cost DECIMAL(20, 12) DEFAULT NULL,
+    prompt_cost DECIMAL(20, 12) DEFAULT NULL,
+    completion_cost DECIMAL(20, 12) DEFAULT NULL,
+
+    duration_ms DECIMAL(12, 2) DEFAULT 0,
+
+    cost_source VARCHAR(32) DEFAULT 'unknown',
+
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+    INDEX idx_usage_request (request_id),
+    INDEX idx_usage_created (created_at),
+    INDEX idx_usage_model (model)
+
+)
+               """)
+
                 default_pings = [
                     (6, 0, "Автопинг 6:00"),
                     (12, 0, "Автопинг 12:00"),
@@ -428,6 +474,81 @@ class MySQLStorage:
                         INSERT INTO self_pings (`hour`, `minute`, comment) 
                         VALUES (%s, %s, %s)
                     """, default_pings)
+
+    def save_cost_snapshot(self, callback, request_id):
+        with self._connect() as db:
+            with db.cursor() as cursor:
+                for call in callback.calls:
+                    cursor.execute("""
+                        INSERT INTO llm_usage (
+                            request_id,
+                            generation_id,
+                            model,
+                            provider,
+                            input_tokens,
+                            output_tokens,
+                            total_tokens,
+                            cached_tokens,
+                            reasoning_tokens,
+                            cost,
+                            prompt_cost,
+                            completion_cost,
+                            duration_ms,
+                            cost_source
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """, (
+                        request_id,
+                        call["generation_id"],
+                        call["model"],
+                        call["provider"],
+                        call["input_tokens"],
+                        call["output_tokens"],
+                        call["total_tokens"],
+                        call["cached_tokens"],
+                        call["reasoning_tokens"],
+                        call["cost"],
+                        call["prompt_cost"],
+                        call["completion_cost"],
+                        call["duration_ms"],
+                        call["cost_source"],
+                    ))
+            return request_id
+
+    def get_cost_snapshot(self, limit: int = 100):
+        limit = max(1, min(int(limit), 1000))
+
+        with self._connect() as db:
+            with db.cursor() as cursor:
+                cursor.execute("""
+                    SELECT *
+                    FROM llm_usage
+                    ORDER BY id DESC
+                    LIMIT %s
+                """, (limit,))
+
+                rows = rows_to_dict(cursor, cursor.fetchall())
+
+                cursor.execute("""
+                    SELECT
+                        COUNT(*) AS requests,
+                        SUM(cost) AS known_cost,
+                        SUM(CASE WHEN cost IS NULL THEN 1 ELSE 0 END)
+                            AS unknown_cost_requests,
+                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                        COALESCE(SUM(cached_tokens), 0) AS cached_tokens
+                    FROM llm_usage
+                """)
+
+                totals = row_to_dict(cursor, cursor.fetchone())
+
+                return {
+                    "type": "snapshot",
+                    "data": rows,
+                    "totals": totals
+                }
 
     def memory_inspect(
             self,
@@ -520,9 +641,10 @@ class MySQLStorage:
         results = self.embending.search(query, top_k=count)
         top_score = results[0][1] if results else 0.0
         if top_score >= 0.85:
-            return results
+            return [{"id": r[2], "text": r[0]} for r in results]
         kw_results = self._keyword_fallback(query, count)
-        return self._merge(results, kw_results, count)
+        result = self._merge(results, kw_results, count)
+        return [{"id": r[2], "text": r[0]} for r in result]
 
     def _keyword_fallback(self, query, count):
         """Тупой поиск по подстроке/токенам. Возвращает тот же формат."""
@@ -774,19 +896,18 @@ class MySQLStorage:
                 r = cursor.fetchone()
                 self.embending.add([{"id": r[0], "text": r[3]}])
                 cols = [d[0] for d in cursor.description]
-                row = dict(zip(cols, cursor.fetchone()))
+                row = dict(zip(cols, r))
                 return _record_view(row, True)
 
-    def forget(self, category: str, key: str):
+    def forget(self, id: int):
         with self._connect() as db:
             with db.cursor() as cursor:
-                cursor.execute("SELECT id FROM memories WHERE `category` = %s AND `key` = %s", (category, key))
-                ids = [r[0] for r in cursor.fetchall()]
-                if not ids:
+                cursor.execute("SELECT id FROM memories WHERE `id` = %s", (id,))
+                result = cursor.fetchone()
+                if not result:
                     return
-                self.embending.delete(ids)
-                placeholders = ', '.join(['%s'] * len(ids))
-                cursor.execute(f"DELETE FROM memories WHERE id IN ({placeholders})", ids)
+                self.embending.delete([id])
+                cursor.execute(f"DELETE FROM memories WHERE `id` = %s", (id,))
                 db.commit()
 
     def get_all_memories(self, order: str = "DESC"):
@@ -816,6 +937,13 @@ class MemoryManager:
         else:
             log.info("MemoryManager: инициализация удаленного MySQL")
             self.db = MySQLStorage(config)
+
+    def get_cost_snapshot(self, limit: int):
+        return self.db.get_cost_snapshot(limit)
+
+    def save_cost_snapshot(self, callback, request_id=None):
+        request_id = request_id or str(uuid.uuid4())
+        self.db.save_cost_snapshot(callback, request_id)
 
     def add_embedding(self, embending: 'EmbeddingIndex'):
         self.db.embending = embending
@@ -914,9 +1042,9 @@ class MemoryManager:
         now_str = datetime.now(ZN).isoformat()
         self.db.remember(category, key, value, importance, confidence, now_str)
 
-    def forget(self, category: str, key: str):
-        log.info(f"[LONG MEMORY] Forget {key}")
-        self.db.forget(category, key)
+    def forget(self, id: int):
+        log.info(f"[LONG MEMORY] Forget {id}")
+        self.db.forget(id)
 
     def get_memory_rows_count(self):
         rows = self.db.get_all_memories()

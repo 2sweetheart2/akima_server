@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Cost Monitor</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><span class="pulse"></span> AGENT OBSERVABILITY</div>
+    <nav><a class="active">Generations</a><a>Analytics</a><a>Models</a></nav>
+    <div class="connection"><i id="wsDot"></i><span id="wsState">Подключение…</span></div>
+  </header>
+
+  <main>
+    <section class="toolbar">
+      <div><span class="eyebrow">LIVE MONITOR</span><h1>Расходы агента</h1></div>
+      <div class="toolbar-right"><span class="live"><b></b> LIVE</span><button id="clearBtn">Очистить фильтры</button></div>
+    </section>
+
+    <section class="filters">
+      <label>Период<select id="period"><option value="all">Всё время</option><option value="today">Сегодня</option><option value="hour">Последний час</option></select></label>
+      <label>Модель<select id="modelFilter"><option value="all">Все модели</option></select></label>
+      <label>Провайдер<select id="providerFilter"><option value="all">Все провайдеры</option></select></label>
+      <div class="filter-note">Обновление в реальном времени через WebSocket</div>
+    </section>
+
+    <section class="stats">
+      <article class="stat"><div class="stat-label">РАСХОДЫ · ВСЕГО</div><div class="stat-value" id="totalCost">$0.0000</div><div class="stat-sub" id="totalRequests">0 запросов</div></article>
+      <article class="stat"><div class="stat-label">СЕГОДНЯ</div><div class="stat-value" id="todayCost">$0.0000</div><div class="stat-sub" id="todayRequests">0 запросов</div></article>
+      <article class="stat"><div class="stat-label">INPUT TOKENS</div><div class="stat-value" id="inputTokens">0</div><div class="stat-sub">Входящие токены</div></article>
+      <article class="stat"><div class="stat-label">OUTPUT TOKENS</div><div class="stat-value" id="outputTokens">0</div><div class="stat-sub">Исходящие токены</div></article>
+      <article class="stat"><div class="stat-label">СРЕДНЯЯ ЗАДЕРЖКА</div><div class="stat-value" id="avgLatency">0 ms</div><div class="stat-sub">На один запрос</div></article>
+    </section>
+
+    <section class="chart-panel">
+      <div class="panel-head"><div><h2>Расходы по запросам</h2><p>Последние 30 запросов · USD</p></div><div class="chart-legend"><span></span> Стоимость</div></div>
+      <div class="chart" id="chart"><div class="empty-chart">Ожидаем первые запросы агента…</div></div>
+    </section>
+
+    <section class="table-panel">
+      <div class="panel-head"><div><h2>История запросов</h2><p>Новые события появляются автоматически</p></div><span class="count" id="rowCount">0 событий</span></div>
+      <div class="table-wrap">
+        <table><thead><tr><th>ВРЕМЯ</th><th>МОДЕЛЬ</th><th>ПРОВАЙДЕР</th><th>INPUT</th><th>OUTPUT</th><th>CACHE</th><th>think tck</th><th>СТОИМОСТЬ</th><th>ДЛИТЕЛЬНОСТЬ</th><th>СТАТУС</th><th>API KEY</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="9" class="empty">Пока нет данных. Отправьте первое событие из Python-агента.</td></tr></tbody></table>
+      </div>
+    </section>
+    <footer><span>AGENT COST MONITOR</span><span>Данные хранятся локально в SQLite · <a href="/docs" target="_blank">API docs</a></span></footer>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body></html>

@@ -1,5 +1,6 @@
 
 import logging
+import time
 
 from langchain_core.callbacks import BaseCallbackHandler
 
@@ -7,79 +8,169 @@ logger = logging.getLogger(__name__)
 
 
 class TokenUsageCallback(BaseCallbackHandler):
-    def __init__(self):
-        self.input_tokens = 0
-        self.output_tokens = 0
-        self.total_tokens = 0
-        self.cost = 0.0
-        self.has_cost = False
-        self.models = set()
 
-    def on_llm_end(self, response, **kwargs):
+    def __init__(self):
+        self.calls = []
+        self.started_at = time.perf_counter()
+        self.start_times = {}
+
+    def on_llm_start(self, serialized, prompts, run_id, **kwargs):
+        self.start_times[str(run_id)] = time.perf_counter()
+
+    def on_chat_model_start(self, serialized, messages, run_id, **kwargs):
+        self.start_times[str(run_id)] = time.perf_counter()
+
+    def on_llm_end(self, response, run_id, **kwargs):
+
+        start = self.start_times.pop(str(run_id), None)
+
+        duration = (
+            (time.perf_counter() - start) * 1000
+            if start is not None else 0
+        )
+
         for generations in response.generations:
             for generation in generations:
+
                 msg = getattr(generation, "message", None)
                 if msg is None:
                     continue
 
-                usage = getattr(msg, "usage_metadata", None) or {}
-                metadata = getattr(msg, "response_metadata", {}) or {}
-                provider_usage = metadata.get("token_usage") or {}
+                metadata = msg.response_metadata or {}
+                usage = msg.usage_metadata or {}
 
-                input_tokens = usage.get(
-                    "input_tokens",
-                    provider_usage.get("prompt_tokens"),
-                )
-                output_tokens = usage.get(
-                    "output_tokens",
-                    provider_usage.get("completion_tokens"),
-                )
-                total_tokens = usage.get(
-                    "total_tokens",
-                    provider_usage.get("total_tokens"),
+                # OpenRouter usage
+                token_usage = metadata.get("token_usage") or {}
+
+                prompt_details = (
+                    token_usage.get("prompt_tokens_details") or {}
                 )
 
-                cost = provider_usage.get("cost")
+                completion_details = (
+                    token_usage.get("completion_tokens_details") or {}
+                )
+
+                cost_details = token_usage.get("cost_details") or {}
+
+                # Tokens
+                input_tokens = int(
+                    usage.get("input_tokens")
+                    or token_usage.get("prompt_tokens")
+                    or 0
+                )
+
+                output_tokens = int(
+                    usage.get("output_tokens")
+                    or token_usage.get("completion_tokens")
+                    or 0
+                )
+
+                total_tokens = int(
+                    usage.get("total_tokens")
+                    or token_usage.get("total_tokens")
+                    or input_tokens + output_tokens
+                )
+
+                cached_tokens = int(
+                    prompt_details.get("cached_tokens")
+                    or 0
+                )
+
+                reasoning_tokens = int(
+                    completion_details.get("reasoning_tokens")
+                    or 0
+                )
+
+                # Costs
+                cost = token_usage.get("cost")
+
                 if cost is None:
                     cost = metadata.get("cost")
 
-                if (
-                    input_tokens is None
-                    and output_tokens is None
-                    and total_tokens is None
-                    and cost is None
-                ):
-                    continue
-
-                input_tokens = int(input_tokens or 0)
-                output_tokens = int(output_tokens or 0)
-
-                self.input_tokens += input_tokens
-                self.output_tokens += output_tokens
-                self.total_tokens += int(
-                    total_tokens
-                    if total_tokens is not None
-                    else input_tokens + output_tokens
+                prompt_cost = cost_details.get(
+                    "upstream_inference_prompt_cost"
                 )
 
-                if cost is not None:
-                    self.cost += float(cost)
-                    self.has_cost = True
+                completion_cost = cost_details.get(
+                    "upstream_inference_completions_cost"
+                )
 
-                model_name = metadata.get("model_name")
-                if model_name:
-                    self.models.add(model_name)
+                # Model
+                model = (
+                    metadata.get("model_name")
+                    or metadata.get("model")
+                    or "unknown"
+                )
+
+                # OpenRouter generation ID
+                generation_id = metadata.get("id")
+
+                self.calls.append({
+                    "model": model,
+                    "provider": "OpenRouter",
+
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": total_tokens,
+
+                    "cached_tokens": cached_tokens,
+                    "reasoning_tokens": reasoning_tokens,
+
+                    "cost": float(cost) if cost is not None else None,
+
+                    "prompt_cost": (
+                        float(prompt_cost)
+                        if prompt_cost is not None else None
+                    ),
+
+                    "completion_cost": (
+                        float(completion_cost)
+                        if completion_cost is not None else None
+                    ),
+
+                    "duration_ms": round(duration, 2),
+
+                    "generation_id": generation_id,
+
+                    "cost_source": (
+                        "openrouter"
+                        if cost is not None else "unknown"
+                    )
+                })
+
+    @property
+    def input_tokens(self):
+        return sum(c["input_tokens"] for c in self.calls)
+
+    @property
+    def output_tokens(self):
+        return sum(c["output_tokens"] for c in self.calls)
+
+    @property
+    def total_tokens(self):
+        return sum(c["total_tokens"] for c in self.calls)
+
+    @property
+    def total_cost(self):
+        if not self.calls or any(
+            c["cost"] is None for c in self.calls
+        ):
+            return None
+
+        return sum(c["cost"] for c in self.calls)
+
+    @property
+    def models(self):
+        return list(dict.fromkeys(
+            c["model"] for c in self.calls
+        ))
 
     def log_summary(self):
-        model = ", ".join(sorted(self.models)) or "unknown"
-        cost = f"${self.cost:.6f}" if self.has_cost else "n/a"
-
         logger.info(
-            "LLM | %s | in: %s | out: %s | total: %s | cost: %s",
-            model,
-            f"{self.input_tokens:,}",
-            f"{self.output_tokens:,}",
-            f"{self.total_tokens:,}",
-            cost,
+            "OPENROUTER | Calls: %s | Input: %s | "
+            "Output: %s | Cost: %s",
+            len(self.calls),
+            self.input_tokens,
+            self.output_tokens,
+            self.total_cost
         )
-

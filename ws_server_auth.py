@@ -18,12 +18,12 @@ import os
 import secrets
 import time
 import traceback
-
+from http_panel.panel import process_request, set_auth_token
 import websockets
 from dotenv import load_dotenv
 
 from akima import Akima
-from utils.idk import log
+from utils.idk import log, json_serializer
 
 AUTH_TIMEOUT = 10  # секунд на авторизацию после подключения
 AUTH_TOKEN = os.getenv("WS_SECRET")
@@ -95,6 +95,9 @@ async def handler(akima: Akima, ws):
     log.info("Клиент авторизован: %s", peer)
     clients.add(ws)
 
+    snapshot = akima.memory_manager.get_cost_snapshot(100)
+    t = json.dumps(snapshot,default=json_serializer,ensure_ascii=False)
+    await ws.send(t)
     try:
         async for raw in ws:
             try:
@@ -170,6 +173,7 @@ async def main(host: str, port: int, config={}):
         api_url=api_url,
         config=config
     )
+    # akima = None
 
     if akima.telegram is not None:
         log.info(f'Telegram messages started! Only from {akima.telegram_owner_id}')
@@ -185,14 +189,15 @@ async def main(host: str, port: int, config={}):
     async def handler_with_akima(ws):
         await handler(akima, ws)
 
-    async with websockets.serve(handler_with_akima, host, port):
+    set_auth_token(AUTH_TOKEN)
+    async with websockets.serve(handler_with_akima, host, port,process_request=process_request):
         log.info(f"WebSocket-сервер Акимы слушает ws://{host}:{port}")
         await asyncio.Future()
 
 
 if __name__ == "__main__":
     load_dotenv(".env.prod")
-
+    AUTH_TOKEN = os.getenv("WS_SECRET")
     try:
         asyncio.run(main(
             os.getenv("WS_HOST"), int(os.getenv("WS_PORT")), {

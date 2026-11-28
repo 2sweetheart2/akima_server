@@ -113,7 +113,7 @@ class EmbeddingIndex:
         rows = self.db.db.get_by_ids([self.ids[i] for i in idx])
         by_id = {r[0]: r[1] for r in rows}
         return [
-            (by_id[self.ids[i]], round(float(scores[i]), 3))
+            (by_id[self.ids[i]], round(float(scores[i]), 3),self.ids[i])
             for i in idx if self.ids[i] in by_id
         ]
 
