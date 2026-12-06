@@ -9,6 +9,11 @@ log = logging.getLogger("ws-server")
 ZN = ZoneInfo("Europe/Moscow")
 
 
+def set_zn(zn):
+    global ZN
+    ZN = zn
+
+
 def json_serializer(obj):
     if isinstance(obj, Decimal):
         return float(obj)

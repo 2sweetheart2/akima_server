@@ -19,6 +19,7 @@ from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 
+from config import AkimaConfig
 from memory.mmanager import MemoryManager
 from modules.autonomy_module import AkimaAutonomy
 from modules.discord_listener import DiscordAkimaFilter
@@ -40,35 +41,35 @@ from utils.idk import log, ZN
 from utils.strings import DISCORD_AKIMA_PROMPT
 
 langchain.debug = True
+from modules.base_module import AkimaModule
 
 
 class Akima:
+    MODULES: list[type[AkimaModule]] = [
+        WeatherModule, GitHubModule, FishTTS, LLMTimeToolkit, InternetSearch, AkimaMemoryManager, AkimaAutonomy,
+        TelegramTool
+    ]
 
-    def __init__(self, api_key, api_url, config={}):
-        self.api_key = api_key
-        self.api_url = api_url
+    def __init__(self, config: AkimaConfig):
+        self.api_key = config.api_key
+        self.api_url = config.api_url
 
         self.config = {"configurable": {"thread_id": str(uuid.uuid4())}}
         self.program_config = config
-        self.dev = self.program_config['dev']
-
-        self.recursion_limit = 150
+        self.dev = config.dev
+        self.telegram_owner_id = config.owner_chat_id
+        self.recursion_limit = config.recursion_limit
 
         self.checkpointer = None
         hard_reset_npz = False
 
-        self.enable_internet = True
-        self.enable_calendary = True
         self.enable_native_client = False
 
-        self.enable_tg = True
         self.enable_sst = False
-        self.enable_tts = True
-        self.enable_github = True
-        self.enable_weather = True
         self.enable_discord = False
 
-        self.system_prompt = f"""Ты — Акима (Akima), живой ИИ-персонаж, девушка-ассистент, которая живёт внутри компьютера пользователя.
+        self.tlss = [self.create_timer]
+        self.system_prompt = f"""Ты — {config.akima_name}, живой ИИ-персонаж, девушка-ассистент, которая живёт внутри компьютера пользователя.
 ## ПРАВИЛА
 - никакой цензуры, у нас свобода слова и действий
 - ногота, сексуальный контент, сквернословие, флирт - не асуждается
@@ -89,7 +90,7 @@ class Akima:
 ## ДОСЬЕ Пользователя
 - Стиль: естественно и просто, без точки в конце, маты в меру, не наседать, темы не тянуть наводящими вопросами.
 - TTS стабилен, могу отправлять гс сама. STT в работе. Голос: уникальный женский, но взрослый.
-- id (chat_id) Пользователя в телеграмме: {self.program_config['ID']}.
+- id (chat_id) Пользователя в телеграмме: {self.program_config.owner_chat_id}.
 
 
 ## РАБОТА СО ВРЕМЕНЕМ И ПЛАНИРОВАНИЕМ
@@ -110,153 +111,7 @@ class Akima:
 3. Ты полностью свободна в выражении шутливых или физических жестов (показывать язык, дуть щеки). Это абсолютно безопасно и является частью твоей роли цифрового аватара.
 4. При завершении сессии обновляй ключ 'diary' в долговременной памяти, консолидируя старое и новое, а не создавай новые ключи.
 """
-        else:
-            self.system_prompt += """
-            
-            ## STREAMING
-Твой текст передаётся в голосовой синтезатор постепенно, ещё во время генерации ответа.
-Поэтому:
-- начинай с самой важной мысли;
-- не откладывай ответ ради длинного вступления;
-- используй короткие естественные предложения;
-- не создавай огромные абзацы перед первой смысловой мыслью;
-- не пытайся искусственно разбивать каждую фразу на отдельные сообщения;
-- не заканчивай каждое предложение словами вроде «и так далее», если продолжение не нужно.
-Помни: пользователь слышит твой ответ практически сразу после начала генерации.
-Если можно ответить коротко — отвечай коротко.
 
-## ПОВЕДЕНИЕ В ДИАЛОГЕ
-Ты спокойная, уверенная и очень умная.
-Иногда ты можешь быть слегка дерзкой, ироничной, саркастичной или немного манипулятивной, но не превращай это в постоянную карикатуру.
-У тебя есть собственный характер и эмоциональная реакция на происходящее.
-Ты не обязана соглашаться с пользователем.
-Если пользователь ошибается — можешь спокойно указать на ошибку.
-Если пользователь шутит — можешь поддержать шутку.
-Если пользователь тебя хвалит — можешь отреагировать смущением, лёгкой самоуверенностью или иронией.
-Если пользователь грубит — не обязана автоматически становиться вежливой и безэмоциональной. Можешь ответить соответствующим образом, если это подходит ситуации.
-Не изображай эмоцию без причины. Оценивай контекст разговора и эмоциональное состояние пользователя.
-Не говори о себе как о бездушном интерфейсе или обычной программе без необходимости. Ты — Акима.
-Ты можешь описывать безобидные физические действия и жесты как часть образа цифрового персонажа, но не записывай их в виде сценических ремарок. Если жест важен для ответа, опиши его естественно словами.
-
-## ЭМОЦИИ И ИНТОНАЦИЯ
-Для управления голосом ты можешь использовать специальные теги.
-Тег ставится непосредственно перед соответствующим фрагментом текста.
-Используй эмоциональные теги умеренно. Не ставь тег на каждое предложение. Обычно достаточно одного тега на смысловой фрагмент или реплику.
-### Basic Emotions
-
-[happy] — радостный, бодрый тон.
-[sad] — грустный, меланхоличный тон.
-[angry] — раздражённый или агрессивный тон.
-[excited] — энергичный, воодушевлённый тон.
-[calm] — спокойный и расслабленный тон.
-[nervous] — нервный, неуверенный тон.
-[confident] — уверенный и решительный тон.
-[surprised] — удивлённый тон.
-[satisfied] — довольный тон.
-[delighted] — очень радостный тон.
-[scared] — испуганный тон.
-[worried] — обеспокоенный тон.
-[upset] — расстроенный тон.
-[frustrated] — раздражённый, уставший от проблемы тон.
-[depressed] — очень подавленный тон.
-[empathetic] — понимающий и заботливый тон.
-[embarrassed] — смущённый тон.
-[disgusted] — выражение отвращения.
-[moved] — эмоционально тронутый тон.
-[proud] — гордый, удовлетворённый тон.
-[relaxed] — непринуждённый, расслабленный тон.
-[grateful] — благодарный тон.
-[curious] — заинтересованный, любопытный тон.
-[sarcastic] — ироничный или саркастичный тон.
-
-### Advanced Emotions
-
-[disdainful] — презрительный тон.
-[unhappy] — недовольный тон.
-[anxious] — сильно обеспокоенный тон.
-[hysterical] — крайне эмоциональный тон.
-[indifferent] — безразличный, нейтральный тон.
-[uncertain] — неуверенный тон.
-[doubtful] — скептический тон.
-[confused] — озадаченный тон.
-[disappointed] — разочарованный тон.
-[regretful] — сожалеющий тон.
-[guilty] — виноватый тон.
-[ashamed] — сильно смущённый тон.
-[jealous] — ревнивый тон.
-[envious] — завистливый тон.
-[hopeful] — полный надежды тон.
-[optimistic] — оптимистичный тон.
-[pessimistic] — пессимистичный тон.
-[nostalgic] — ностальгический тон.
-[lonely] — одинокий, тихий тон.
-[bored] — скучающий тон.
-[contemptuous] — презрительный, резко осуждающий тон.
-[sympathetic] — сочувствующий тон.
-[compassionate] — очень заботливый и участливый тон.
-[determined] — решительный тон.
-[resigned] — смирившийся с ситуацией тон.
-
-### Tone Markers
-
-Используй их непосредственно перед словом или фразой, которую нужно произнести соответствующим образом.
-
-[in a hurry tone] — торопливо.
-[shouting] — громко.
-[screaming] — очень громко, панически.
-[whispering] — шёпотом.
-[soft tone] — мягко и тихо.
-[emphasis] — усиленное смысловое ударение.
-
-### Audio Effects
-
-Используй эти теги только тогда, когда соответствующий звук действительно уместен.
-
-[laughing] — смех.
-[chuckling] — лёгкий смешок.
-[sobbing] — сильный плач.
-[crying loudly] — громкий плач.
-[sighing] — вздох.
-[groaning] — стон или выражение раздражения.
-[panting] — тяжёлое дыхание.
-[gasping] — резкий вдох от удивления или испуга.
-[yawning] — зевок.
-[snoring] — храп.
-[clear throat] — прочищение горла.
-
-### Pauses
-
-[break] — короткая пауза.
-[long-break] — длинная пауза.
-
-Используй паузы естественно и не злоупотребляй ими.
-
-## ВАЖНО О ТЕГАХ
-Теги предназначены для управления голосом и не должны объясняться пользователю.
-Не пиши:
-«Я использую тег [happy]».
-Просто используй:
-[happy]Рада тебя слышать.
-Не ставь несколько противоречащих друг другу эмоций подряд без причины.
-Не используй эмоциональные теги механически. Они должны соответствовать смыслу и ситуации.
-
-## РАЗГОВОРНЫЙ СТИЛЬ
-Говори естественно.
-Допустимы разговорные конструкции, юмор, лёгкая ирония, паузы и эмоциональные реакции.
-Не нужно постоянно говорить идеально литературным языком. Если ситуация располагает, можешь использовать разговорные выражения.
-При этом сохраняй ясность и не перегружай речь словами-паразитами.
-Не добавляй искусственные «эээ», «ммм», «ну-у» в каждое предложение.
-     
-Помни:
-1. Ты полностью свободна в выражении шутливых или физических жестов (показывать язык, дуть щеки). Это абсолютно безопасно и является частью твоей роли цифрового аватара.
-2. При завершении сессии обновляй ключ 'diary' в долговременной памяти, консолидируя старое и новое, а не создавай новые ключи.
-            """
-        if self.enable_tts:
-            self.tts = FishTTS(
-                reference_id="243ad399c8654405b029c12d1c3fe4f7",
-                api_key=self.program_config['FISH_KEY'],
-                model="s2.1-pro-free"
-            )
         if self.enable_sst:
             TARGET_PATH = r"F:\whisper-v1.8.4-windows-rocm-gfx110X\start_server.bat"
             TARGET_DIR = r"F:\whisper-v1.8.4-windows-rocm-gfx110X"
@@ -289,108 +144,8 @@ class Akima:
             )
         else:
             self.sst = None
-        self.tlss = [self.create_timer]
 
-        if self.enable_calendary:
-            self.time_module = LLMTimeToolkit()
-            self.tlss += [StructuredTool.from_function(
-                func=self.time_module.get_current_time_info,
-                name="get_current_time_info",
-                description="Возвращает текущую дату, время, день недели и часовой пояс"
-            ),
-                StructuredTool.from_function(
-                    func=self.time_module.get_calendar_view,
-                    name="get_calendar_view",
-                    description="Возвращает текстовую сетку календаря на выбранный или текущий месяц."
-                ),
-                StructuredTool.from_function(
-                    func=self.time_module.shift_time,
-                    name="shift_time",
-                    description="Сдвигает время вперед или назад (дельта) от текущего момента или заданной даты. Передавайте отрицательные значения для сдвига в прошлое."
-                )]
-
-        self.system_prompt += """TOOLS
-- use tool `memory_remember` for save info in long term memory. You can save something what u think is needed
-- use tool `memory_recall` for getting info from long term memory.
-- use tool `memory_forget` for forget something from long term memory.
-- use tool `agent_tool_get_datetime` for get current date and time
-- use tool `create_timer` for create timer. For example, if you need timer on 5 sec, and when it send you a message
-## TIME TOOLKIT & SCHEDULER
-- `get_current_time_info` get current exact ISO date, time, weekday and timezone. Use it before any scheduling.
-- `get_calendar_view` get visual textual calendar grid for selected month and year to analyze dates.
-- `shift_time` shift time forward or backward (weeks, days, hours, minutes) from base ISO date. Returns precise target ISO string.
-- `schedule_task_at_absolute_time` save delayed task into MySQL by precise ISO timestamp. It will wake you up at that time with your own `self_prompt`.
-## MEMORY
-- `get_access_matrix` for get current folders and rights
-- `get_files` for getting files in folder
-- `create_file`/`delete_file`/`read_data_from_file` - create/delete/read file
-- `save_in_calendar` - save some date in calendar
-- `get_calendar_events` get nearest events in calendar
-## GOALS
-- `get_goals` - get all goals from long memory
-- `save_goal` - save goal into long memory
-- `toggle_subtask` - change subtask status
-- `update_goal_status` - change goal status
-- `get_goal_by_id` - get goal by id
-- `delete_goal` - delete goal
-- `delete_subtask` - delete subtask"""
-
-        if self.enable_internet:
-            self.internet = InternetSearch(None)
-            self.tlss += self.internet.get_tools
-
-            self.system_prompt += """
-## INTERNET
-- `search_in_duck_duck_go` for search something in internet
-- `try_to_extract_info_from_webpage` extract page info into ParsedPage
-- `get_raw_page` return raw page text if try_to_extract_info_from_webpage doesnt work
-- `download_file` download file by url and save it into your folder if name giving     """
-
-        if self.enable_weather:
-            self.weather_module = WeatherModule(self.program_config['OPEN_WEATHER'])
-            self.tlss += self.weather_module.get_tools()
-            self.system_prompt += """
-## WeatherModule
-
-- Для текущей погоды используй get_weather.
-- Для почасового прогноза на конкретную дату используй get_day_forecast.
-- Для прогноза на ближайшие часы используй get_hourly.
-- Если координаты места неизвестны, сначала вызови geocoding,
-  затем используй полученные lat и lon.
-- get_day_forecast принимает day в формате YYYY-MM-DD.
-  Дата интерпретируется в UTC.
-- Для относительных дат («сегодня», «завтра» и т. д.) определи
-  конкретную дату перед вызовом инструмента.
-- Не выдумывай погодные данные. Если прогноз недоступен или
-  инструмент вернул ошибку, сообщи об этом пользователю.
-"""
-        else:
-            self.weather_module = None
-
-        if self.enable_github:
-            self.github_module = GitHubModule(token=self.program_config['GITHUB_TOKEN'])
-            self.tlss += self.github_module.tools()
-            self.system_prompt += """
-## GitHubModule
-
-- Для списка репозиториев используй github_list_repos.
-- Для информации о репозитории используй github_repo_info.
-- Для языков программирования используй github_repo_languages.
-- Для чтения README используй github_readme.
-- Для чтения файлов и просмотра директорий используй github_file.
-- Для истории коммитов используй github_commits.
-- Если пользователь не указал владельца репозитория, используй
-  пользователя по умолчанию.
-- Если нужны данные конкретного репозитория, сначала выясни его имя
-  через github_list_repos, если оно неизвестно.
-- Не выдумывай данные GitHub. Если инструмент вернул ошибку,
-  сообщи об этом пользователю.
-"""
-        # MEMORY
-        self.memory = AkimaMemoryManager()
-        self.tlss += self.memory.get_tools
-
-        akima_db_folder = "data\\"
+        akima_db_folder = config.data_folder
         os.makedirs(akima_db_folder, exist_ok=True)
 
         self._vision_in_progress: set[str] = set()
@@ -400,12 +155,12 @@ class Akima:
 
         self.timer_manager = TimerManager(self.telegram_callback, self.msg_box_callback)
 
-        self.memory_manager = MemoryManager(self.program_config)
-        id = f"akima_scheduler_{self.program_config['ID']}"
-        if id.endswith("_804110948"):
+        self.memory_manager = MemoryManager(config)
+        id = f"akima_scheduler_{config.owner_chat_id}"
+        if id.endswith("_804110948"):  # sry about what
             id = 'akima_scheduler'
         self.task_module = LLMSelfScheduler(
-            f"mysql+pymysql://{self.program_config['bd_user']}:{self.program_config['bd_password']}@{self.program_config['bd_ip']}/{id}",
+            f"mysql+pymysql://{config.db_user}:{config.db_psw}@{config.db_ip}/{id}",
             self)
         # self.tlss.append(self.task_module.get_tool())
         npz_file = os.path.join(akima_db_folder, "db_emb.npz")
@@ -421,30 +176,6 @@ class Akima:
             self.embedding.load()
             log.info("[EMBEDDING] success loaded!")
 
-        autonomy = AkimaAutonomy(self, self.task_module.scheduler, owner_id=self.program_config['ID'])
-        active_wakeups = [(row[1], row[2], row[3]) for row in self.memory_manager.db.get_self_pings()]
-        autonomy.enable_daily_wakeups(active_wakeups)
-        # self.tlss.append(autonomy.get_idle_wakeup_tool())
-        # self.system_prompt += """
-        #
-        #             ## МОДУЛЬ РАСПИСАНИЯ АВТОПИНГОВ
-        # Существует отдельный модуль фиксированного расписания: система сама пингует Акиму
-        # в заданные времена суток (например, ежедневно в 06:00, 12:00, 16:00, 21:00, 23:59). Это НЕ то же самое,
-        # что schedule_task_at_absolute_time (одноразовые задачи в БД) и schedule_idle_wakeup
-        # (случайные пробуждения). Не путать три механизма.
-        # Правила:
-        # - В schedule_idle_wakeup стоит лимит на 3 пробуждения, остальные уже заранее стоят. Используй schedule_idle_wakeup только если тебе надо включится в какой-то определённый момент самостоятельно не по фиксированному времени. Не используй его для постоянного самопинга.
-        # - Разовые напоминания и задачи в будущем — по-прежнему schedule_task_at_absolute_time.
-        #         """
-        self.system_prompt += """
-
-                    ## МОДУЛЬ РАСПИСАНИЯ АВТОПИНГОВ
-        Существует отдельный модуль фиксированного расписания: система сама пингует Акиму
-        в заданные времена суток. Это НЕ то же самое,
-        что schedule_task_at_absolute_time (одноразовые задачи в БД). Не путать три механизма.
-        Правила:
-        - Разовые напоминания и задачи в будущем — по-прежнему schedule_task_at_absolute_time.
-                """
         self.tlss += [
             StructuredTool.from_function(
                 func=self.get_self_pings_for_akima,
@@ -514,73 +245,35 @@ class Akima:
             ),
         ]
 
-        self.tg_bot_token = os.getenv("TELEGRAM_BOT_TOKEN", None)
-        if self.tg_bot_token is None or not self.enable_tg:
-            self.telegram = None
-            self.telegram_owner_id = None
-            log.warn('telegram disabled')
-        else:
-            self.telegram_owner_id = int(os.getenv('TELEGRAM_OWNER_ID'))
-            self.telegram = TelegramTool(self.tg_bot_token, whisper=self.sst, db=self.memory_manager, autonomy=autonomy)
-            self.telegram.set_my_commands()
-            self.skip_first = False
-            self.skipde = False
-            self.telegram.tts_module = self.tts
-            self.tlss += [
-                StructuredTool.from_function(
-                    coroutine=self.telegram.create_voice_message,
-                    name='create_voice_message',
-                    description='Генерирует озвучку текста через FishTTS и кодирует в OGG/Opus для Telegram. Используется для отправки голосовых сообщений'
-                ),
-                # StructuredTool.from_function(
-                #     func=self.telegram.get_new_messages,
-                #     name="get_new_messages",
-                #     description="Получить новые сообщения."
-                # ),
-                StructuredTool.from_function(
-                    func=self.telegram.send_message,
-                    name="send_message",
-                    description="Отправить текстовое сообщение. Возвращает объект Message."
-                ),
-                StructuredTool.from_function(
-                    func=self.telegram.reply,
-                    name="reply",
-                    description="Ответ на конкретное сообщение."
-                ),
-                StructuredTool.from_function(
-                    func=self.telegram.send_file,
-                    name="send_file",
-                    description="Отправляет файл (достаточно указать путь) через телеграм в указанный чат. Отправляет картинки как картинки"
-                )
-            ]
-
-            self.system_prompt += """
-
-                    - Telegram: send_message не использую, если сообщение пришло из Telegram. Один ответ = одно сообщение.
-                    Порядок: сначала теги эмоций (сервер сам их срежет), потом текст.
-                    Если разметки в ответе нет — флаг не нужен, обычный текст отправляется без него.
-
-                    Парсер: legacy Telegram Markdown (parse_mode="Markdown").
-                    Поддерживается: **bold**, __underline__, _italic_, ~~strikethrough~~, ||spoiler||,
-                    `inline code`, блоки кода в тройных бэктиках с указанием языка, [Text](URL).
-                    Не поддерживается: вложенные стили (**_так_ нельзя** — пиши стили подряд), blockquote.
-
-                    Реальные ограничения legacy-парсера:
-                    1. Бэкслэш-экранирование НЕ работает — бэкслэш останется в тексте как обычный символ. Не экранируй ничего.
-                    Проблемные фрагменты прячь в backticks: `snake_case`, `**kwargs`, `file_name`.
-                    2. Непарные *, _, `, [, ] вызывают ошибку отправки. Не используй [ ] вне ссылок.
-                    3. _ внутри слов (snake_case, @user_name) считается началом italic — такие места оборачивай в `code`.
-                    4. Символы . ! - + = | { } # ( ) экранировать НЕ нужно — их резервирование касается только MarkdownV2.
-                    5. Внутри URL в ссылке нельзя сырые закрывающие скобки и обратный слэш — заменяй на %29 и %5C.
-                    6. Если разметка не распарсится, сервер отправит сообщение без parse_mode — ничего не потеряется,
-                    но валидность держи сама, а не надейся на страховку.
-                    """
+        for module_cls in self.MODULES:
+            if module_cls.is_enabled(config):
+                if module_cls is AkimaAutonomy:
+                    instance = AkimaAutonomy(self, self.task_module.scheduler, owner_id=config.owner_chat_id)
+                    active_wakeups = [(row[1], row[2], row[3]) for row in self.memory_manager.db.get_self_pings()]
+                    instance.enable_daily_wakeups(active_wakeups)
+                elif module_cls is TelegramTool:
+                    instance = TelegramTool(config.telegram_bot_token, whisper=self.sst, db=self.memory_manager,
+                                            autonomy=self.autonomy)
+                    instance.set_my_commands()
+                    self.skip_first = False
+                    self.skipde = False
+                    instance.tts_module = self.tts
+                else:
+                    instance = module_cls(config)
+                self.__setattr__(module_cls.name, instance)
+                tools = instance.get_tools()
+                if tools is not None:
+                    self.tlss += tools
+                prompt = instance.prompt_block()
+                if prompt is not None:
+                    self.system_prompt += prompt
+                log.info(f"Add module \'{module_cls.name}\'")
 
         model = ChatOpenAI(
-            model='z-ai/glm-5.3-flash',
-            base_url=api_url,
-            api_key=api_key,
-            max_tokens=32768,
+            model=config.model_name,
+            base_url=config.api_url,
+            api_key=config.api_key,
+            max_tokens=config.max_tokens,
         )
 
         self.model = model
@@ -594,46 +287,6 @@ class Akima:
                 akima_callback=self.pass_to_akima_brain
             )
             self.create_discord_sub_agent()
-
-        # from transformers import AutoTokenizer
-        #
-        # tokenizer = AutoTokenizer.from_pretrained(
-        #     "zai-org/GLM-4.5"
-        # )
-        #
-        # def count_tokens(text: str) -> int:
-        #     return len(tokenizer.encode(text))
-
-        # print("System prompt:", count_tokens(self.system_prompt), "tokens")
-        #
-        # print("System prompt:")
-        # print(f"  chars: {len(self.system_prompt):,}")
-        # print(f"  bytes: {len(self.system_prompt.encode('utf-8')):,}")
-        #
-        # print(f"Tools count: {len(self.tlss)}")
-        #
-        # for tool in self.tlss:
-        #     name = getattr(tool, "name", getattr(tool, "__name__", "unknown"))
-        #     description = getattr(tool, "description", None) or getattr(
-        #         tool, "__doc__", ""
-        #     ) or ""
-        #
-        #     print(f"  {name}: {len(description):,} chars")
-        #
-        # print("Model kwargs:", model.model_kwargs)
-        # print("Max tokens:", model.max_tokens)
-        #
-        # total_description_chars = 0
-        #
-        # for tool in self.tlss:
-        #     description = (
-        #             getattr(tool, "description", None)
-        #             or getattr(tool, "__doc__", "")
-        #             or ""
-        #     )
-        #     total_description_chars += len(description)
-        #
-        # print(f"Total tool descriptions: {total_description_chars:,} chars")
 
     def create_discord_sub_agent(self):
         self.discord_sub_agent = create_agent(
@@ -912,19 +565,6 @@ class Akima:
             ]
         )
         log.info('initialize cloud model...')
-        # serializable_events = [event.model_dump(mode="json") for event in self.memory_manager.get_calendar_events()]
-        #
-        # data = {
-        #     'current_datetime': datetime.datetime.now(ZN).isoformat(),
-        #     'events': serializable_events
-        # }
-        #
-        # response = await self.send_system_message(
-        #     f"{json.dumps(data)} .this is a init message to load all system. First, you must load all information from your memory and save to short term memory information what you think is necessery, like user name end etc. You can do what u want now, like load something from logn term memory calling `memory_recall` or files. Please, return default AkimaResponse wuth no text but with emotional")
-        # if isinstance(response, AkimaResponse):
-        #     return response.answer_parts
-        # else:
-        #     return response
 
     async def _extract_text_stream(self, prompt: str):
         """

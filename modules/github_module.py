@@ -10,7 +10,6 @@ Akima GitHub Module — обёртка над GitHub REST API (GET-only).
 
 import base64
 import binascii
-import os
 import sys
 import time
 from typing import Optional
@@ -92,16 +91,17 @@ class GitHubAPIError(RuntimeError):
 
 
 class GitHubModule:
+    name = "github"
     """Клиент GitHub API только для чтения; ошибки запросов не пробрасываются из публичных методов."""
 
-    def __init__(self, user: Optional[str] = None, token: Optional[str] = None):
-        self.user = user or os.environ.get("GITHUB_USER", "2sweetheart2")
+    def __init__(self, config):
+        self.user = config.github_username
         self.session = requests.Session()
         self.session.headers.update({
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         })
-        token = token or os.environ.get("GITHUB_TOKEN")
+        token = config.github_token
         if token:
             self.session.headers["Authorization"] = f"Bearer {token}"
 
@@ -355,7 +355,7 @@ class GitHubModule:
 
     from langchain_core.tools import StructuredTool
 
-    def tools(self) -> list[StructuredTool]:
+    def get_tools(self) -> list[StructuredTool]:
         """Expose safe methods as LangChain tools."""
         return [
             StructuredTool.from_function(
@@ -389,6 +389,28 @@ class GitHubModule:
                 description="Получить последние коммиты. Проверяй поле error.",
             ),
         ]
+
+    def prompt_block(self) -> str:
+        return """
+## GitHubModule
+
+- Для списка репозиториев используй github_list_repos.
+- Для информации о репозитории используй github_repo_info.
+- Для языков программирования используй github_repo_languages.
+- Для чтения README используй github_readme.
+- Для чтения файлов и просмотра директорий используй github_file.
+- Для истории коммитов используй github_commits.
+- Если пользователь не указал владельца репозитория, используй
+  пользователя по умолчанию.
+- Если нужны данные конкретного репозитория, сначала выясни его имя
+  через github_list_repos, если оно неизвестно.
+- Не выдумывай данные GitHub. Если инструмент вернул ошибку,
+  сообщи об этом пользователю.
+"""
+
+    @staticmethod
+    def is_enabled(config) -> bool:
+        return config.enable_github
 
 
 if __name__ == "__main__":

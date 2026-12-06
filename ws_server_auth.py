@@ -14,19 +14,20 @@ WebSocket-сервер Акимы с авторизацией по токену.
 
 import asyncio
 import json
-import os
 import secrets
 import time
 import traceback
-from http_panel.panel import process_request, set_auth_token
+
 import websockets
-from dotenv import load_dotenv
+import yaml
 
 from akima import Akima
+from config import AkimaConfig
+from http_panel.panel import process_request, set_auth_token
 from utils.idk import log, json_serializer
 
 AUTH_TIMEOUT = 10  # секунд на авторизацию после подключения
-AUTH_TOKEN = os.getenv("WS_SECRET")
+AUTH_TOKEN = None
 
 
 def now() -> float:
@@ -96,7 +97,7 @@ async def handler(akima: Akima, ws):
     clients.add(ws)
 
     snapshot = akima.memory_manager.get_cost_snapshot(100)
-    t = json.dumps(snapshot,default=json_serializer,ensure_ascii=False)
+    t = json.dumps(snapshot, default=json_serializer, ensure_ascii=False)
     await ws.send(t)
     try:
         async for raw in ws:
@@ -157,28 +158,16 @@ async def handler(akima: Akima, ws):
         clients.discard(ws)
 
 
-async def main(host: str, port: int, config={}):
-    api_key = os.getenv("API_KEY")
-    api_url = os.getenv("API_URL")
-    if not api_key or not api_url:
+async def main(config: AkimaConfig):
+    if not config.api_key or not config.api_url:
         raise SystemExit("Задай AKIMA_API_KEY и AKIMA_API_URL")
-    config.update({
-        "FISH_KEY": os.getenv("FISH_KEY"),
-        'ID':os.getenv('TELEGRAM_OWNER_ID'),
-        'OPEN_WEATHER':os.getenv("OPEN_WEATHER"),
-        'GITHUB_TOKEN':os.getenv("GITHUB_TOKEN")
-    })
-    akima = Akima(
-        api_key=api_key,
-        api_url=api_url,
-        config=config
-    )
+    akima = Akima(config)
     # akima = None
 
     if akima.telegram is not None:
         log.info(f'Telegram messages started! Only from {akima.telegram_owner_id}')
         akima.telegram.start_polling_async(
-            akima.on_telegram_message, allowed_ids=[akima.telegram_owner_id,804110948]
+            akima.on_telegram_message, allowed_ids=[akima.telegram_owner_id, 804110948]
         )
 
     log.info("Инициализация агента...")
@@ -190,22 +179,19 @@ async def main(host: str, port: int, config={}):
         await handler(akima, ws)
 
     set_auth_token(AUTH_TOKEN)
-    async with websockets.serve(handler_with_akima, host, port,process_request=process_request):
-        log.info(f"WebSocket-сервер Акимы слушает ws://{host}:{port}")
+    async with websockets.serve(handler_with_akima, config.ws_ip, config.ws_port, process_request=process_request):
+        log.info(f"WebSocket-сервер Акимы слушает ws://{config.ws_ip}:{config.ws_port}")
         await asyncio.Future()
 
 
 if __name__ == "__main__":
-    load_dotenv(".env.prod")
-    AUTH_TOKEN = os.getenv("WS_SECRET")
+    with open('akima.prod.yaml', 'r') as f:
+        data = yaml.load(f, Loader=yaml.SafeLoader)
+    if not isinstance(data, dict):
+        raise Exception("config is bad!")
+    config = AkimaConfig.load_from_yaml(data, True)
+    AUTH_TOKEN = config.ws_secret
     try:
-        asyncio.run(main(
-            os.getenv("WS_HOST"), int(os.getenv("WS_PORT")), {
-                'local_storage': int(os.getenv("USE_MYSQL_LITE")) == 1,
-                'bd_ip': os.getenv("REMOTE_DB_IP"),
-                'bd_user': os.getenv('REMOTE_DB_USER'),
-                'bd_password': os.getenv('REMOTE_DB_PSW'),
-                'dev': os.getenv("DEV").lower() == "true",
-            }))
+        asyncio.run(main(config))
     except KeyboardInterrupt:
         log.info("Остановка сервера")

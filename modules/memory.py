@@ -8,7 +8,9 @@ from utils.paths import AKIMA_FOLDER
 
 
 class AkimaMemoryManager:
-    def __init__(self):
+    name = "memory"
+
+    def __init__(self, config=None):
         self.akima_folder = AKIMA_FOLDER
         os.makedirs(self.akima_folder, exist_ok=True)
 
@@ -28,9 +30,15 @@ class AkimaMemoryManager:
         for folder in self._allowed_folders:
             os.makedirs(folder, exist_ok=True)
 
-    @property
     def get_tools(self):
         return [self.get_access_matrix, self.get_files, self.create_file, self.delete_file, self.read_data_from_file]
+
+    def prompt_block(self) -> str:
+        ...  # "" если блок не нужен
+
+    @staticmethod
+    def is_enabled(config) -> bool:
+        return True
 
     def get_access_matrix(self) -> List[FolderPermission]:
         """

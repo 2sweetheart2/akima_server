@@ -30,3 +30,5 @@ pymorphy3~=2.0.6
 numpy~=2.4.6
 torch~=2.15.0
 transformers~=5.23.0
+
+PyYAML~=6.0.4

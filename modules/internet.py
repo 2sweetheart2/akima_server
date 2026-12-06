@@ -11,16 +11,28 @@ from schemas import InternetSearchResult, ParsedPage, ButtonElement, MediaElemen
 
 
 class InternetSearch:
-    def __init__(self, call_back_func):
-        self.call_back_func = call_back_func
+    name = "internet"
+
+    def __init__(self, config):
         self.pages_folder = "..\\akima_folder\\download_from_pages"
         self.cl_session = cloudscraper.Session()
         self._prepare_folder()
 
-    @property
     def get_tools(self):
         return [self.search_in_duck_duck_go, self.try_to_extract_info_from_webpage, self.get_raw_page,
                 self.download_file]
+
+    def prompt_block(self) -> str:
+        return """
+## INTERNET
+- `search_in_duck_duck_go` for search something in internet
+- `try_to_extract_info_from_webpage` extract page info into ParsedPage
+- `get_raw_page` return raw page text if try_to_extract_info_from_webpage doesnt work
+- `download_file` download file by url and save it into your folder if name giving     """
+
+    @staticmethod
+    def is_enabled(config) -> bool:
+        return config.enable_internet
 
     def _prepare_folder(self):
         os.makedirs(self.pages_folder, exist_ok=True)

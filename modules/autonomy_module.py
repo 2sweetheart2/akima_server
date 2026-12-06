@@ -49,7 +49,6 @@ import datetime
 import json
 import logging
 import random
-from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from langchain_core.tools import tool
@@ -62,7 +61,6 @@ logger = logging.getLogger("AkimaAutonomy")
 _INSTANCES: dict[str, "AkimaAutonomy"] = {}
 
 
-
 def _dispatch(reason: str, owner_id: str):
     """Функция уровня модуля — пиклится в персистентный jobstore по ссылке."""
     inst = _INSTANCES.get("default")
@@ -73,6 +71,7 @@ def _dispatch(reason: str, owner_id: str):
 
 
 class AkimaAutonomy:
+    name = "autonomy"
     """
     Напарник LLMSelfScheduler. Живёт на том же BackgroundScheduler,
     поэтому всё переживает рестарты ровно так же, как обычные задачи.
@@ -97,6 +96,24 @@ class AkimaAutonomy:
         f"То что ты вернёшь нигде и никому не покажется."
     )
 
+    def get_tools(self) -> list:
+        ...
+
+    def prompt_block(self) -> str:
+        return """
+
+                    ## МОДУЛЬ РАСПИСАНИЯ АВТОПИНГОВ
+        Существует отдельный модуль фиксированного расписания: система сама пингует Акиму
+        в заданные времена суток. Это НЕ то же самое,
+        что schedule_task_at_absolute_time (одноразовые задачи в БД). Не путать три механизма.
+        Правила:
+        - Разовые напоминания и задачи в будущем — по-прежнему schedule_task_at_absolute_time.
+                """
+
+    @staticmethod
+    def is_enabled(config) -> bool:
+        return True
+
     def __init__(self, akima, scheduler: BackgroundScheduler, owner_id: str):
         self.akima = akima
         self.MAX_IDLE_WAKEUPS = 3
@@ -114,7 +131,7 @@ class AkimaAutonomy:
 
     # ------------------------------------------------------------------ cron
 
-    def enable_daily_wakeups(self, times: list[tuple[int, int,str]]):
+    def enable_daily_wakeups(self, times: list[tuple[int, int, str]]):
         """
         Включает ежедневные автономные пробуждения.
         times: список (час, минута), например [(23, 0), (10, 0)].
@@ -141,7 +158,6 @@ class AkimaAutonomy:
                 logger.info(f"[Autonomy] {job.id} снят")
 
     # ------------------------------------------------------------------ idle
-
 
     def schedule_idle_wakeup(
             self,

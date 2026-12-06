@@ -3,13 +3,13 @@ from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
-
 
 # ==========================================
 # Схемы ответов (Response Models) для LLM
 # ==========================================
-from utils.idk import ZN
+from utils.idk import ZN, set_zn
 
 
 class CurrentTimeInfo(BaseModel):
@@ -51,13 +51,41 @@ class DateDifferenceResult(BaseModel):
 # ==========================================
 
 class LLMTimeToolkit:
+    name = "timetool"
     """
     Инструментарий для LLM. Возвращает Pydantic-модели, которые легко
     интегрируются в Function Calling и автоматически валидируются.
     """
 
-    def __init__(self, default_timezone: str = "Europe/Moscow"):
-        self.default_tz = ZoneInfo(default_timezone)
+    def __init__(self, config):
+        self.default_tz = ZoneInfo(config.default_timezone)
+        set_zn(self.default_tz)
+
+    def get_tools(self) -> list[StructuredTool]:
+        return [StructuredTool.from_function(
+            func=self.get_current_time_info,
+            name="get_current_time_info",
+            description="Возвращает текущую дату, время, день недели и часовой пояс"
+        ),
+            StructuredTool.from_function(
+                func=self.get_calendar_view,
+                name="get_calendar_view",
+                description="Возвращает текстовую сетку календаря на выбранный или текущий месяц."
+            ),
+            StructuredTool.from_function(
+                func=self.shift_time,
+                name="shift_time",
+                description="Сдвигает время вперед или назад (дельта) от текущего момента или заданной даты. Передавайте отрицательные значения для сдвига в прошлое."
+            )]
+
+    def prompt_block(self) -> str:
+        return """TOOLS
+- use tool `create_timer` for create timer. For example, if you need timer on 5 sec, and when it send you a message. Use only if user ask you to create timer
+"""
+
+    @staticmethod
+    def is_enabled(config) -> bool:
+        return True
 
     def _get_now(self) -> datetime:
         return datetime.now(ZN)

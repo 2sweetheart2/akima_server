@@ -5,6 +5,8 @@ from schemas import LocalTimer, TimerType
 
 
 class TimerManager:
+    name: "timer_manager"
+
     def __init__(self, telegram_callback, msg_box_callback):
         self.telegram_callback = telegram_callback
         self.msg_box_callback = msg_box_callback

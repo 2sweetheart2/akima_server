@@ -8,8 +8,8 @@ from zoneinfo import ZoneInfo
 import requests
 from langchain_core.tools import StructuredTool
 
-from modules.weather.open_meteo import OpenMeteo
 from modules.weather.objects import *
+from modules.weather.open_meteo import OpenMeteo
 
 
 class OpenWeather:
@@ -132,8 +132,10 @@ class OpenWeather:
 
 
 class WeatherModule:
-    def __init__(self, openweather_token: str):
-        self.open_weather = OpenWeather(openweather_token)
+    name = "weather"
+
+    def __init__(self, config):
+        self.open_weather = OpenWeather(config.open_weather_key)
         self.open_meteo = OpenMeteo()
 
     @staticmethod
@@ -424,6 +426,27 @@ class WeatherModule:
     from typing import Optional
 
     from langchain_core.tools import StructuredTool
+
+    @staticmethod
+    def is_enabled(config) -> bool:
+        return config.enable_weather
+
+    def prompt_block(self) -> str:
+        return """
+## WeatherModule
+
+- Для текущей погоды используй get_weather.
+- Для почасового прогноза на конкретную дату используй get_day_forecast.
+- Для прогноза на ближайшие часы используй get_hourly.
+- Если координаты места неизвестны, сначала вызови geocoding,
+  затем используй полученные lat и lon.
+- get_day_forecast принимает day в формате YYYY-MM-DD.
+  Дата интерпретируется в UTC.
+- Для относительных дат («сегодня», «завтра» и т. д.) определи
+  конкретную дату перед вызовом инструмента.
+- Не выдумывай погодные данные. Если прогноз недоступен или
+  инструмент вернул ошибку, сообщи об этом пользователю.
+"""
 
     def get_tools(self) -> list[StructuredTool]:
         return [

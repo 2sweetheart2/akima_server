@@ -35,7 +35,8 @@ TTS_TAGS = ['happy', 'sad', 'angry', 'excited', 'calm', 'nervous', 'confident', 
             'jealous', 'envious', 'hopeful', 'optimistic', 'pessimistic', 'nostalgic', 'lonely', 'bored',
             'contemptuous', 'sympathetic', 'compassionate', 'determined', 'resigned', 'in a hurry tone', 'shouting',
             'screaming', 'whispering', 'soft tone', 'emphasis', 'laughing', 'chuckling', 'sobbing', 'crying loudly',
-            'sighing', 'groaning', 'panting', 'gasping', 'yawning', 'snoring', 'clear throat', 'amused', 'casual','sincerenfr']
+            'sighing', 'groaning', 'panting', 'gasping', 'yawning', 'snoring', 'clear throat', 'amused', 'casual',
+            'sincerenfr']
 
 # единый паттерн: сортируем по длине, чтобы long-break не конфликтовал с break
 _ALL = sorted(set(TTS_TAGS) | set(PAUSE_TAGS), key=len, reverse=True)
@@ -290,7 +291,63 @@ def _fmt_pings_table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+from langchain_core.tools import StructuredTool
+
+
 class TelegramTool:
+    name = "telegram"
+
+    def get_tools(self) -> list[StructuredTool]:
+        return [
+            StructuredTool.from_function(
+                coroutine=self.create_voice_message,
+                name='create_voice_message',
+                description='Генерирует озвучку текста через FishTTS и кодирует в OGG/Opus для Telegram. Используется для отправки голосовых сообщений'
+            ),
+            StructuredTool.from_function(
+                func=self.send_message,
+                name="send_message",
+                description="Отправить текстовое сообщение. Возвращает объект Message."
+            ),
+            StructuredTool.from_function(
+                func=self.reply,
+                name="reply",
+                description="Ответ на конкретное сообщение."
+            ),
+            StructuredTool.from_function(
+                func=self.send_file,
+                name="send_file",
+                description="Отправляет файл (достаточно указать путь) через телеграм в указанный чат. Отправляет картинки как картинки"
+            )
+        ]
+
+    def prompt_block(self) -> str:
+        return """
+
+                    - Telegram: send_message не использую, если сообщение пришло из Telegram. Один ответ = одно сообщение.
+                    Порядок: сначала теги эмоций (сервер сам их срежет), потом текст.
+                    Если разметки в ответе нет — флаг не нужен, обычный текст отправляется без него.
+
+                    Парсер: legacy Telegram Markdown (parse_mode="Markdown").
+                    Поддерживается: **bold**, __underline__, _italic_, ~~strikethrough~~, ||spoiler||,
+                    `inline code`, блоки кода в тройных бэктиках с указанием языка, [Text](URL).
+                    Не поддерживается: вложенные стили (**_так_ нельзя** — пиши стили подряд), blockquote.
+
+                    Реальные ограничения legacy-парсера:
+                    1. Бэкслэш-экранирование НЕ работает — бэкслэш останется в тексте как обычный символ. Не экранируй ничего.
+                    Проблемные фрагменты прячь в backticks: `snake_case`, `**kwargs`, `file_name`.
+                    2. Непарные *, _, `, [, ] вызывают ошибку отправки. Не используй [ ] вне ссылок.
+                    3. _ внутри слов (snake_case, @user_name) считается началом italic — такие места оборачивай в `code`.
+                    4. Символы . ! - + = | { } # ( ) экранировать НЕ нужно — их резервирование касается только MarkdownV2.
+                    5. Внутри URL в ссылке нельзя сырые закрывающие скобки и обратный слэш — заменяй на %29 и %5C.
+                    6. Если разметка не распарсится, сервер отправит сообщение без parse_mode — ничего не потеряется,
+                    но валидность держи сама, а не надейся на страховку.
+                    """
+
+    @staticmethod
+    def is_enabled(config) -> bool:
+        return config.enable_telegram
+
     def __init__(self, token: str, transcriber=None, whisper: WhisperAudioProcessor = None,
                  max_file_size: int = 50 * 1024 * 1024, db: MemoryManager = None, autonomy: AkimaAutonomy = None):
         self.wishper = whisper
@@ -327,9 +384,9 @@ class TelegramTool:
 
         text = sanitize_tts_tags(text)
         if isinstance(chat_id, str) and len(chat_id.split('-')) > 1:
-            return {"error":'Chat id of telegram contains only numbers like 8638620007'}
+            return {"error": 'Chat id of telegram contains only numbers like 8638620007'}
         if len(text) > 4096:
-            return {"error":"message len more than 4096"}
+            return {"error": "message len more than 4096"}
         try:
             kwargs["parse_mode"] = "MarkdownV2"
             log.info(f'[TELEGRAM] SendMessage; chat_id={chat_id}, text={escape_markdown_v2(text)}, {kwargs}')
@@ -634,8 +691,8 @@ class TelegramTool:
         if not re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", parts[0]):
             await self.a_send_message(chat_id, "Формат: /pings_add HH:MM текст")
             return
-        t= parts[0]
-        if len(parts)>1:
+        t = parts[0]
+        if len(parts) > 1:
             text = parts[1].strip()
         else:
             text = f"Автопинг {t}"

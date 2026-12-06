@@ -349,23 +349,26 @@ class SQLiteStorage:
             """).fetchall()
 
 
+from config import AkimaConfig
+
+
 class MySQLStorage:
     """Стратегия работы с удаленной БД MySQL в Docker"""
 
-    def __init__(self, config: dict):
+    def __init__(self, config: AkimaConfig):
         self.config = config
         self.embending: 'EmbeddingIndex' = None
         self._init_db()
 
     def _connect(self):
-        id = f"akima_checkpointer_{self.config['ID']}"
-        if id.endswith("_804110948"):
+        id = f"akima_checkpointer_{self.config.owner_chat_id}"
+        if id.endswith("_804110948"):  # sry about what
             id = 'akima_checkpointer'
         return pymysql.connect(
-            host=self.config['bd_ip'],
-            port=3306,
-            user=self.config['bd_user'],
-            password=self.config['bd_password'],
+            host=self.config.db_ip,
+            port=self.config.db_port,
+            user=self.config.db_user,
+            password=self.config.db_psw,
             database=id,
             autocommit=True
         )
@@ -664,10 +667,13 @@ CREATE TABLE IF NOT EXISTS llm_usage (
         """Интерливинг: семантика первая, дубли по text убираем."""
         seen, merged = set(), []
         for pair in (sem, kw):
-            for text, score in pair:
-                if text not in seen:
-                    seen.add(text)
-                merged.append((text, score))
+            for item in pair:
+                text, score = item[0], item[1]
+                rec_id = item[2] if len(item) > 2 else None
+                if text in seen:
+                    continue
+                seen.add(text)
+                merged.append((text, score, rec_id))
         return merged[:count]
 
     # ---------------------------------------------------------------------------
@@ -927,11 +933,14 @@ CREATE TABLE IF NOT EXISTS llm_usage (
                 return cursor.fetchall()
 
 
+from config import AkimaConfig
+
+
 class MemoryManager:
     """Единая точка входа. Сама управляет выбором хранилища на основе конфигурации"""
 
-    def __init__(self, config: dict, db_path="data/akima.db"):
-        if config.get('local_storage', True):
+    def __init__(self, config: AkimaConfig, db_path="data/akima.db"):
+        if config.local_db:
             log.info("MemoryManager: инициализация локального SQLite")
             self.db = SQLiteStorage(db_path)
         else:
