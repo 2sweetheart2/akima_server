@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from typing import List, Optional
 from urllib.parse import urlparse, parse_qs, urljoin
 
@@ -14,7 +15,7 @@ class InternetSearch:
     name = "internet"
 
     def __init__(self, config):
-        self.pages_folder = "..\\akima_folder\\download_from_pages"
+        self.pages_folder = Path("..") / "akima_folder" / "download_from_pages"
         self.cl_session = cloudscraper.Session()
         self._prepare_folder()
 
@@ -164,7 +165,7 @@ class InternetSearch:
     def download_file(
             self,
             url: str,
-            filename: Optional[str] = None) -> Optional[bytes]:
+            filename: Optional[str] = None) -> Optional:
         """
         Скачивает файл по URL.
         Если передан filename, сохраняет файл на диск и возвращает путь до него.
@@ -197,7 +198,4 @@ class InternetSearch:
 
 if __name__ == "__main__":
     iss = InternetSearch(None)
-
-    # print(iss.try_to_extract_info_from_webpage("https://pkg.go.dev/github.com/sovamorco/dca/cmd"))
-    print(iss.download_file(
-        'https://api.a0.dev/assets/image?text=anime%20girl%20without%20clothes&aspect=1:1&seed=34'))
+    # oops...

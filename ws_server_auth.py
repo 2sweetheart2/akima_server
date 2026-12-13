@@ -14,12 +14,14 @@ WebSocket-сервер Акимы с авторизацией по токену.
 
 import asyncio
 import json
+import os
 import secrets
 import time
 import traceback
 
 import websockets
 import yaml
+from dotenv import load_dotenv
 
 from akima import Akima
 from config import AkimaConfig
@@ -167,7 +169,7 @@ async def main(config: AkimaConfig):
     if akima.telegram is not None:
         log.info(f'Telegram messages started! Only from {akima.telegram_owner_id}')
         akima.telegram.start_polling_async(
-            akima.on_telegram_message, allowed_ids=[akima.telegram_owner_id, 804110948]
+            akima.on_telegram_message, allowed_ids=[int(akima.telegram_owner_id)]
         )
 
     log.info("Инициализация агента...")
@@ -184,12 +186,18 @@ async def main(config: AkimaConfig):
         await asyncio.Future()
 
 
+env_keys = ['ws_secret', 'db_psw', 'api_key', 'fish_api_key',
+            'open_weather_key', 'github_token', 'telegram_bot_token']
+
 if __name__ == "__main__":
-    with open('akima.prod.yaml', 'r') as f:
+    with open('config.yaml', 'r') as f:
         data = yaml.load(f, Loader=yaml.SafeLoader)
     if not isinstance(data, dict):
         raise Exception("config is bad!")
-    config = AkimaConfig.load_from_yaml(data, True)
+    config = AkimaConfig.load_from_yaml(data)
+    load_dotenv(".env.prod" if config.dev is False else ".env.dev")  # usage only for change some tokens
+    for key in env_keys:
+        config.__setattr__(key, os.getenv(key))
     AUTH_TOKEN = config.ws_secret
     try:
         asyncio.run(main(config))
