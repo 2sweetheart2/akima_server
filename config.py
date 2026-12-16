@@ -65,10 +65,16 @@ class AkimaConfig:
         instance = cls()
         instance.default_timezone = yaml['timezone']
 
-        instance.db_ip = sql['remote_mysql']
-        instance.db_port = sql['remote_db_port']
-        instance.db_user = sql['remote_db_user']
         instance.local_db = sql['mysql_lite']
+
+        if instance.local_db:
+            instance.db_ip = ""
+            instance.db_port = 0
+            instance.db_user = ""
+        else:
+            instance.db_ip = sql['remote_mysql']
+            instance.db_port = sql['remote_db_port']
+            instance.db_user = sql['remote_db_user']
 
         instance.model_name = llm['model_name']
         instance.recursion_limit = llm['recursion_limit']

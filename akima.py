@@ -126,11 +126,17 @@ class Akima:
         self.timer_manager = TimerManager(self.telegram_callback, self.msg_box_callback)
 
         self.memory_manager = MemoryManager(config)
-        id = f"akima_scheduler_{config.owner_chat_id}"
-        if id.endswith("_804110948"):  # sry about what
-            id = 'akima_scheduler'
+        if config.local_db:
+            scheduler_db_path = os.path.join(akima_db_folder, "akima_scheduler.db").replace("\\", "/")
+            scheduler_url = f"sqlite:///{scheduler_db_path}"
+        else:
+            scheduler_id = f"akima_scheduler_{config.owner_chat_id}"
+            if scheduler_id.endswith("_804110948"):
+                scheduler_id = 'akima_scheduler'
+            scheduler_url = f"mysql+pymysql://{config.db_user}:{config.db_psw}@{config.db_ip}/{scheduler_id}"
+
         self.task_module = LLMSelfScheduler(
-            f"mysql+pymysql://{config.db_user}:{config.db_psw}@{config.db_ip}/{id}",
+            scheduler_url,
             self)
         # self.tlss.append(self.task_module.get_tool())
         npz_file = os.path.join(akima_db_folder, "db_emb.npz")
