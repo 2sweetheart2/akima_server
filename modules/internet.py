@@ -16,7 +16,7 @@ class InternetSearch:
     name = "internet"
 
     def __init__(self, config):
-        self.pages_folder = Path("..") / "akima_folder" / "download_from_pages"
+        self.pages_folder = Path("akima_folder") / "download_from_pages"
         self.cl_session = cloudscraper.Session()
         self._prepare_folder()
 

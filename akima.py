@@ -17,6 +17,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
+from langchain_openai.chat_models.base import OpenAIInvalidRequestError
 from langgraph.checkpoint.memory import InMemorySaver
 
 from config import AkimaConfig
@@ -255,7 +256,7 @@ class Akima:
                     self.system_prompt += prompt
                 log.info(f"Add module \'{module_cls.name}\'")
             else:
-                self.__setattr__(module_cls.name,None)
+                self.__setattr__(module_cls.name, None)
         model = ChatOpenAI(
             model=config.model_name,
             base_url=config.api_url,
@@ -710,54 +711,59 @@ class Akima:
             )
             return answer
 
-    async def send_message(self, content):
-        usage_callback = TokenUsageCallback()
+    async def send_message(self, content, attempt=1):
+        try:
+            if attempt >= 6:
+                raise Exception("Provider error, max call attempts 5/5.")
+            usage_callback = TokenUsageCallback()
 
-        # Сохраняем настройки твоего конфига и добавляем callback.
-        run_config = {
-            **self.config,
-            "callbacks": [
-                *self.config.get("callbacks", []),
-                usage_callback,
-            ],
-            "recursion_limit": self.recursion_limit,
-        }
-        # if not sub_agent:
-        answer = await self.agent.ainvoke({"messages": content},
-                                          config=run_config, timeout=120.0)
-        # else:
-        #     answer = await self.discord_sub_agent.ainvoke({"messages": content},
-        #                                                   config=self.config, timeout=120.0)
-        if self.enable_native_client:
-            structured = answer.get("structured_response")
-            if structured is None:
-                result = await self.agent.ainvoke({"messages": [
-                    {"role": "system",
-                     "content": f'Ты не вернула structured_response. Ответь СЕЙЧАС строго валидным AkimaResponse с answer_parts.'}]}
-                )
-                structured = result.get("structured_response")
+            # Сохраняем настройки твоего конфига и добавляем callback.
+            run_config = {
+                **self.config,
+                "callbacks": [
+                    *self.config.get("callbacks", []),
+                    usage_callback,
+                ],
+                "recursion_limit": self.recursion_limit,
+            }
+            # if not sub_agent:
+            answer = await self.agent.ainvoke({"messages": content},
+                                              config=run_config, timeout=120.0)
+            # else:
+            #     answer = await self.discord_sub_agent.ainvoke({"messages": content},
+            #                                                   config=self.config, timeout=120.0)
+            if self.enable_native_client:
+                structured = answer.get("structured_response")
+                if structured is None:
+                    result = await self.agent.ainvoke({"messages": [
+                        {"role": "system",
+                         "content": f'Ты не вернула structured_response. Ответь СЕЙЧАС строго валидным AkimaResponse с answer_parts.'}]}
+                    )
+                    structured = result.get("structured_response")
 
-            if structured is None:
-                structured = AkimaResponse(
-                    answer_parts=[AkimaAnswer(text="Не смогла сформировать ответ, повтори.", thought_emotion="")])
-            return structured
-        else:
-            structured = answer["messages"][-1].content_blocks
-            if len(structured) <= 0:
-                result = await self.agent.ainvoke(
-                    {"messages": [{"role": "system", "content": "Ты ничего не вернула!"}]},
-                    config=run_config,
-                    timeout=120.0,
-                )
-                structured = result["messages"][-1].content_blocks
-            if structured is None or len(structured) <= 0:
-                answer = "Не смогла сформировать ответ, повтори."
+                if structured is None:
+                    structured = AkimaResponse(
+                        answer_parts=[AkimaAnswer(text="Не смогла сформировать ответ, повтори.", thought_emotion="")])
+                return structured
             else:
-                answer = structured[-1]['text']
-            usage_callback.log_summary()
+                structured = answer["messages"][-1].content_blocks
+                if len(structured) <= 0:
+                    result = await self.agent.ainvoke(
+                        {"messages": [{"role": "system", "content": "Ты ничего не вернула!"}]},
+                        config=run_config,
+                        timeout=120.0,
+                    )
+                    structured = result["messages"][-1].content_blocks
+                if structured is None or len(structured) <= 0:
+                    answer = "Не смогла сформировать ответ, повтори."
+                else:
+                    answer = structured[-1]['text']
+                usage_callback.log_summary()
 
-            self.memory_manager.save_cost_snapshot(
-                usage_callback,
-                request_id=None
-            )
-            return answer
+                self.memory_manager.save_cost_snapshot(
+                    usage_callback,
+                    request_id=None
+                )
+                return answer
+        except OpenAIInvalidRequestError:
+            return await self.send_message(content, attempt + 1)
