@@ -1,4 +1,4 @@
-import os, sys, secrets, getpass
+import os, sys, secrets
 import yaml
 
 LINE = "=" * 46
@@ -25,23 +25,28 @@ TEXTS = {
         "mysql_host": "Хост MySQL",
         "mysql_port": "Порт MySQL",
         "mysql_user": "Пользователь MySQL",
-        "mysql_pass": "Пароль MySQL (скрытый ввод)",
+        "mysql_pass": "Пароль MySQL",
         "llm_model": "Имя модели",
         "llm_url": "URL API",
         "llm_recursion": "Recursion limit (15-20 если цикл, 150 по умолчанию)",
-        "llm_key": "API ключ LLM (скрытый ввод)",
+        "llm_key": "API ключ LLM",
         "tts_model": "Модель TTS",
         "tts_ref": "reference_id для FishTTS",
-        "fish_key": "Fish API ключ (скрытый ввод)",
-        "weather_key": "OpenWeather API ключ (скрытый ввод)",
+        "fish_key": "Fish API ключ",
+        "weather_key": "OpenWeather API ключ",
         "github_user": "GitHub username",
-        "github_token": "GitHub токен (скрытый ввод)",
+        "github_token": "GitHub токен",
         "tg_owner": "Твой telegram ID (owner)",
-        "bot_token": "Telegram bot token (скрытый ввод)",
+        "bot_token": "Telegram bot token",
         "enable_m": "Включить {}? (y/n)",
         "timezone": "Часовой пояс (Enter = Europe/Moscow)",
         "dev_mode": "Режим разработки (dev=true)? (y/n)",
         "saved": "записано",
+        "sec_taken": "принято, {} символов",
+        "sec_empty": "пустой ввод",
+        "sec_skip": "пропускаю — впиши руками в .env",
+        "missing_warn": "ВНИМАНИЕ, пустые критичные ключи: {}",
+        "missing_hint": "впиши их руками в {} перед запуском сервера",
     },
     "en": {
         "choose": "Choose interface language (ru/en)",
@@ -54,7 +59,7 @@ TEXTS = {
         "sec_tts": "Voice (TTS)",
         "sec_modules": "Modules",
         "sec_telegram": "Telegram",
-        "ws_setup": "Configure websocket client?",
+        "ws_setup": "Configure websocket manually?",
         "ws_port": "Websocket port",
         "ws_ip": "Websocket IP (Enter = 0.0.0.0)",
         "ws_secret": "Websocket secret (Enter = generate new)",
@@ -64,23 +69,28 @@ TEXTS = {
         "mysql_host": "MySQL host",
         "mysql_port": "MySQL port",
         "mysql_user": "MySQL user",
-        "mysql_pass": "MySQL password (hidden)",
+        "mysql_pass": "MySQL password",
         "llm_model": "Model name",
         "llm_url": "API URL",
         "llm_recursion": "Recursion limit (15-20 if cycles, default 150)",
-        "llm_key": "LLM API key (hidden)",
+        "llm_key": "LLM API key",
         "tts_model": "TTS model",
         "tts_ref": "FishTTS reference_id",
-        "fish_key": "Fish API key (hidden)",
-        "weather_key": "OpenWeather API key (hidden)",
+        "fish_key": "Fish API key",
+        "weather_key": "OpenWeather API key",
         "github_user": "GitHub username",
-        "github_token": "GitHub token (hidden)",
+        "github_token": "GitHub token",
         "tg_owner": "Your telegram ID (owner)",
-        "bot_token": "Telegram bot token (hidden)",
+        "bot_token": "Telegram bot token",
         "enable_m": "Enable {}? (y/n)",
         "timezone": "Timezone (Enter = Europe/Moscow)",
         "dev_mode": "Development mode (dev=true)? (y/n)",
         "saved": "saved",
+        "sec_taken": "accepted, {} characters",
+        "sec_empty": "empty input",
+        "sec_skip": "skipped — fill it manually in .env",
+        "missing_warn": "WARNING, critical keys are empty: {}",
+        "missing_hint": "fill them manually in {} before starting the server",
     },
 }
 
@@ -124,8 +134,53 @@ def ask_int(prompt, default):
         return default
 
 
-def ask_secret(prompt):
-    return getpass.getpass(f"  > {prompt}: ")
+def _read_hidden(prompt: str) -> str:
+    """Скрытый ввод со звёздочками. Windows - msvcrt, остальное - getpass. Fallback - видимый ввод."""
+    sys.stdout.write(f"  > {prompt}: ")
+    sys.stdout.flush()
+    if os.name == "nt":
+        try:
+            import msvcrt
+            chars = []
+            while True:
+                ch = msvcrt.getwch()
+                if ch in ("\r", "\n"):
+                    break
+                if ch in ("\x08", "\x7f"):
+                    if chars:
+                        chars.pop()
+                        sys.stdout.write("\b \b")
+                        sys.stdout.flush()
+                    continue
+                if ch == "\x03":  # Ctrl+C
+                    raise KeyboardInterrupt
+                chars.append(ch)
+                sys.stdout.write("*")
+                sys.stdout.flush()
+            sys.stdout.write("\n")
+            return "".join(chars).strip()
+        except Exception:
+            pass
+    else:
+        try:
+            import getpass
+            val = getpass.getpass("")
+            return val.strip()
+        except Exception:
+            pass
+    return input("(видимый ввод): ").strip()
+
+
+def ask_secret(prompt: str, t: dict, retries: int = 1) -> str:
+    """Скрытый ввод со звёздочками и подтверждением. Пустой ввод переспрашивается."""
+    for _ in range(retries + 1):
+        val = _read_hidden(prompt)
+        if val:
+            print(f"     [ok]   {t['sec_taken'].format(len(val))}")
+            return val
+        print(f"     [!!]   {t['sec_empty']}")
+    print(f"     [!!]   {t['sec_skip']}")
+    return ""
 
 
 def create_config():
@@ -176,9 +231,8 @@ def create_config():
             "remote_db_port": ask_int(t["mysql_port"], 3306),
             "remote_db_user": ask(t["mysql_user"], "root"),
         }
-        env["db_psw"] = ask_secret(t["mysql_pass"])
+        env["db_psw"] = ask_secret(t["mysql_pass"], t)
     else:
-        # MySQL, но без деталей — плейсхолдеры, чтобы конфиг валидно грузился
         config["sql"] = {
             "mysql_lite": False,
             "dev": False,
@@ -194,7 +248,7 @@ def create_config():
         "recursion_limit": ask_int(t["llm_recursion"], 150),
         "api_url": ask(t["llm_url"], "https://openrouter.ai/api/v1"),
     }
-    env["api_key"] = ask_secret(t["llm_key"])
+    env["api_key"] = ask_secret(t["llm_key"], t)
 
     # --- tts: секция всегда, enable флаг ---
     step(4, 6, t["sec_tts"])
@@ -205,7 +259,7 @@ def create_config():
         "reference_id": ask(t["tts_ref"]) if tts_on else "",
     }
     if tts_on:
-        env["fish_api_key"] = ask_secret(t["fish_key"])
+        env["fish_api_key"] = ask_secret(t["fish_key"], t)
 
     # --- modules: секции всегда существуют, меняется только enable ---
     step(5, 6, t["sec_modules"])
@@ -214,7 +268,7 @@ def create_config():
     weather_on = ask_bool(t["enable_m"].format("weather"))
     config["weather"] = {"enable": weather_on}
     if weather_on:
-        env["open_weather_key"] = ask_secret(t["weather_key"])
+        env["open_weather_key"] = ask_secret(t["weather_key"], t)
 
     gh_on = ask_bool(t["enable_m"].format("github"))
     config["github"] = {
@@ -222,13 +276,13 @@ def create_config():
         "username": ask(t["github_user"]) if gh_on else "",
     }
     if gh_on:
-        env["github_token"] = ask_secret(t["github_token"])
+        env["github_token"] = ask_secret(t["github_token"], t)
 
     # --- telegram ---
     step(6, 6, t["sec_telegram"])
     owner = ask(t["tg_owner"])
     config["telegram"] = {"enable": True, "telegram_owner_id": owner}
-    env["telegram_bot_token"] = ask_secret(t["bot_token"])
+    env["telegram_bot_token"] = ask_secret(t["bot_token"], t)
 
     config["timezone"] = ask(t["timezone"], "Europe/Moscow")
 
@@ -247,6 +301,18 @@ def create_config():
 
     ok(t, env_filename)
     ok(t, "config.yaml")
+
+    # --- финальная сводка: что заполнено, что пусто (значения не показываем) ---
+    print(f"\n{LINE}\n  .env:")
+    for k, v in env.items():
+        status = f"заполнен ({len(v)} симв.)" if v else "ПУСТО"
+        print(f"    {k:<20} {status}")
+
+    missing = [k for k in ("api_key", "telegram_bot_token") if not env.get(k)]
+    if missing:
+        print(f"\n  [!!] {t['missing_warn'].format(', '.join(missing))}")
+        print(f"  [!!] {t['missing_hint'].format(env_filename)}")
+
     print(f"\n{LINE}\n{t['done']}\n{LINE}")
 
 
