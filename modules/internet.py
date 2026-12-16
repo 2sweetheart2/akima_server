@@ -1,4 +1,5 @@
 import os
+import traceback
 from pathlib import Path
 from typing import List, Optional
 from urllib.parse import urlparse, parse_qs, urljoin
@@ -24,12 +25,13 @@ class InternetSearch:
                 self.download_file]
 
     def prompt_block(self) -> str:
-        return """
-## INTERNET
-- `search_in_duck_duck_go` for search something in internet
-- `try_to_extract_info_from_webpage` extract page info into ParsedPage
-- `get_raw_page` return raw page text if try_to_extract_info_from_webpage doesnt work
-- `download_file` download file by url and save it into your folder if name giving     """
+        try:
+            wm = Path("prompts") / 'internet_module.md'
+            with open(wm, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception:
+            traceback.print_exc()
+            return ''
 
     @staticmethod
     def is_enabled(config) -> bool:
@@ -198,4 +200,3 @@ class InternetSearch:
 
 if __name__ == "__main__":
     iss = InternetSearch(None)
-    # oops...

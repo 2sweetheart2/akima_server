@@ -152,8 +152,16 @@ class Akima:
                 name='get_self_pings',
                 description="Получение списка self pings которыми управляет пользователь"
             ),
-            self.memory_manager.db.memory_update,
-            self.memory_manager.db.memory_search,
+            StructuredTool.from_function(
+                func=self.memory_manager.db.memory_update,
+                name="memory_update",
+                description="изменение поля в памяти по id"
+            ),
+            StructuredTool.from_function(
+                func=self.memory_manager.db.memory_search,
+                name="memory_search",
+                description="мнемонический поиск в памяти"
+            ),
             StructuredTool.from_function(
                 func=self.memory_manager.remember,
                 name="long_memory_remember",
@@ -247,7 +255,6 @@ class Akima:
             api_key=config.api_key,
             max_tokens=config.max_tokens,
         )
-
         self.model = model
 
         if self.enable_discord:
@@ -531,7 +538,7 @@ class Akima:
                     idle_timeout_seconds=30 * 60,
                 ),
                 ModelCallLimitMiddleware(
-                    run_limit=12,
+                    run_limit=self.recursion_limit,
                     exit_behavior="end",
                 )
             ]

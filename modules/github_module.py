@@ -12,6 +12,8 @@ import base64
 import binascii
 import sys
 import time
+import traceback
+from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
 
@@ -391,22 +393,13 @@ class GitHubModule:
         ]
 
     def prompt_block(self) -> str:
-        return """
-## GitHubModule
-
-- Для списка репозиториев используй github_list_repos.
-- Для информации о репозитории используй github_repo_info.
-- Для языков программирования используй github_repo_languages.
-- Для чтения README используй github_readme.
-- Для чтения файлов и просмотра директорий используй github_file.
-- Для истории коммитов используй github_commits.
-- Если пользователь не указал владельца репозитория, используй
-  пользователя по умолчанию.
-- Если нужны данные конкретного репозитория, сначала выясни его имя
-  через github_list_repos, если оно неизвестно.
-- Не выдумывай данные GitHub. Если инструмент вернул ошибку,
-  сообщи об этом пользователю.
-"""
+        try:
+            wm = Path("prompts") / 'github_module.md'
+            with open(wm, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception:
+            traceback.print_exc()
+            return ''
 
     @staticmethod
     def is_enabled(config) -> bool:

@@ -1,5 +1,7 @@
 import os
 import shutil
+import traceback
+from pathlib import Path
 from typing import List, Union, Optional, Dict
 
 from schemas import FolderPermission
@@ -34,7 +36,13 @@ class AkimaMemoryManager:
         return [self.get_access_matrix, self.get_files, self.create_file, self.delete_file, self.read_data_from_file]
 
     def prompt_block(self) -> str:
-        ...  # "" если блок не нужен
+        try:
+            wm = Path("prompts") / 'memory_module.md'
+            with open(wm, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception:
+            traceback.print_exc()
+            return ''
 
     @staticmethod
     def is_enabled(config) -> bool:

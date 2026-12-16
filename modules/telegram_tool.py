@@ -4,8 +4,6 @@ import mimetypes
 import os
 import re
 import threading
-import traceback
-from pathlib import Path
 from typing import Union
 
 import requests
@@ -292,6 +290,8 @@ def _fmt_pings_table(rows: list[dict]) -> str:
 
 
 from langchain_core.tools import StructuredTool
+import traceback
+from pathlib import Path
 
 
 class TelegramTool:
@@ -322,27 +322,13 @@ class TelegramTool:
         ]
 
     def prompt_block(self) -> str:
-        return """
-
-                    - Telegram: send_message не использую, если сообщение пришло из Telegram. Один ответ = одно сообщение.
-                    Порядок: сначала теги эмоций (сервер сам их срежет), потом текст.
-                    Если разметки в ответе нет — флаг не нужен, обычный текст отправляется без него.
-
-                    Парсер: legacy Telegram Markdown (parse_mode="Markdown").
-                    Поддерживается: **bold**, __underline__, _italic_, ~~strikethrough~~, ||spoiler||,
-                    `inline code`, блоки кода в тройных бэктиках с указанием языка, [Text](URL).
-                    Не поддерживается: вложенные стили (**_так_ нельзя** — пиши стили подряд), blockquote.
-
-                    Реальные ограничения legacy-парсера:
-                    1. Бэкслэш-экранирование НЕ работает — бэкслэш останется в тексте как обычный символ. Не экранируй ничего.
-                    Проблемные фрагменты прячь в backticks: `snake_case`, `**kwargs`, `file_name`.
-                    2. Непарные *, _, `, [, ] вызывают ошибку отправки. Не используй [ ] вне ссылок.
-                    3. _ внутри слов (snake_case, @user_name) считается началом italic — такие места оборачивай в `code`.
-                    4. Символы . ! - + = | { } # ( ) экранировать НЕ нужно — их резервирование касается только MarkdownV2.
-                    5. Внутри URL в ссылке нельзя сырые закрывающие скобки и обратный слэш — заменяй на %29 и %5C.
-                    6. Если разметка не распарсится, сервер отправит сообщение без parse_mode — ничего не потеряется,
-                    но валидность держи сама, а не надейся на страховку.
-                    """
+        try:
+            wm = Path("prompts") / 'telegram_module.md'
+            with open(wm, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception:
+            traceback.print_exc()
+            return ''
 
     @staticmethod
     def is_enabled(config) -> bool:

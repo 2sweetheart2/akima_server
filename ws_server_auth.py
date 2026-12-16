@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 from akima import Akima
 from config import AkimaConfig
 from http_panel.panel import process_request, set_auth_token
+from setup_wizard import create_config
 from utils.idk import log, json_serializer
 
 AUTH_TIMEOUT = 10  # секунд на авторизацию после подключения
@@ -190,6 +191,10 @@ env_keys = ['ws_secret', 'db_psw', 'api_key', 'fish_api_key',
             'open_weather_key', 'github_token', 'telegram_bot_token']
 
 if __name__ == "__main__":
+    if not os.path.exists('config.yaml'):
+        create_config()
+        log.info("Restart program for apply changes.")
+        exit()
     with open('config.yaml', 'r') as f:
         data = yaml.load(f, Loader=yaml.SafeLoader)
     if not isinstance(data, dict):

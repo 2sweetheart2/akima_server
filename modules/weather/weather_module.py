@@ -1,6 +1,8 @@
+import traceback
 from collections import Counter
 from datetime import datetime, timezone, date
 from math import ceil
+from pathlib import Path
 from statistics import mean
 from typing import Union
 from zoneinfo import ZoneInfo
@@ -432,21 +434,13 @@ class WeatherModule:
         return config.enable_weather
 
     def prompt_block(self) -> str:
-        return """
-## WeatherModule
-
-- Для текущей погоды используй get_weather.
-- Для почасового прогноза на конкретную дату используй get_day_forecast.
-- Для прогноза на ближайшие часы используй get_hourly.
-- Если координаты места неизвестны, сначала вызови geocoding,
-  затем используй полученные lat и lon.
-- get_day_forecast принимает day в формате YYYY-MM-DD.
-  Дата интерпретируется в UTC.
-- Для относительных дат («сегодня», «завтра» и т. д.) определи
-  конкретную дату перед вызовом инструмента.
-- Не выдумывай погодные данные. Если прогноз недоступен или
-  инструмент вернул ошибку, сообщи об этом пользователю.
-"""
+        try:
+            wm = Path("prompts") / "weather_module.md"
+            with open(wm, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception:
+            traceback.print_exc()
+            return ''
 
     def get_tools(self) -> list[StructuredTool]:
         return [
