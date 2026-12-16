@@ -183,14 +183,14 @@ def ask_secret(prompt: str, t: dict, retries: int = 1) -> str:
     return ""
 
 
-def create_config():
+def create_config(edit=False):
     lang = ""
     while lang not in ("ru", "en"):
         lang = ask(TEXTS["ru"]["choose"]).lower()
     t = TEXTS[lang]
 
     banner(t)
-    if os.path.exists("config.yaml"):
+    if os.path.exists("config.yaml") and not edit:
         warn(t, t["exists"])
         sys.exit(0)
 

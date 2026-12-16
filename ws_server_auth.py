@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 import secrets
+import sys
 import time
 import traceback
 
@@ -191,8 +192,10 @@ env_keys = ['ws_secret', 'db_psw', 'api_key', 'fish_api_key',
             'open_weather_key', 'github_token', 'telegram_bot_token']
 
 if __name__ == "__main__":
-    if not os.path.exists('config.yaml'):
-        create_config()
+    args = sys.argv[1:]
+
+    if not os.path.exists('config.yaml') or '--edit' in args:
+        create_config('--edit' in args)
         log.info("Restart program for apply changes.")
         exit()
     with open('config.yaml', 'r') as f:
