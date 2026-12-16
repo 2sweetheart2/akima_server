@@ -62,6 +62,12 @@ class EmbeddingIndex:
 
     def rebuild(self, db_rows):
         """db_rows: список словарей {'id':..., 'text':...}"""
+        if not db_rows:
+            self.ids = []
+            self.emb = np.zeros((0, 384))  # 384 = размерность e5-small
+            self.save()
+            log.info("REBUILD: пустая база — стартуем с пустым индексом")
+            return
         self.ids = [r['id'] for r in db_rows]
         self.emb = self._encode([r['text'] for r in db_rows], "passage: ")
         log.debug(f"REBUILD: rows={len(db_rows)}, ids={len(self.ids)}, emb={self.emb.shape}")
