@@ -254,7 +254,8 @@ class Akima:
                 if prompt is not None:
                     self.system_prompt += prompt
                 log.info(f"Add module \'{module_cls.name}\'")
-
+            else:
+                self.__setattr__(module_cls.name,None)
         model = ChatOpenAI(
             model=config.model_name,
             base_url=config.api_url,

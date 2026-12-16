@@ -544,7 +544,8 @@ class TelegramTool:
         Используй этот инструмент, если пользователь попросил ответить ему голосом или отправить аудиосообщение.
         """
         log.info(f"[TelegramTool] Запуск генерации голосового для: {text!r}")
-
+        if self.tts_module is None:
+            return {"error":"tts module is disable"}
         pcm_buffer = io.BytesIO()
 
         # Сбор чанков из FishTTS в один буфер
