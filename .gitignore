@@ -1,0 +1,13 @@
+/.env
+/data/
+/akima_folder/
+/.env.prod
+/.env.dev
+/test.py
+/.env.prod_dima
+/config.yaml
+/akima.prod.yaml
+.env*
+config.yaml
+data/
+__pycache__/

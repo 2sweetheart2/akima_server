@@ -1,8 +1,4 @@
-import getpass
-import os
-import secrets
-import sys
-
+import os, sys, secrets, getpass
 import yaml
 
 LINE = "=" * 46
@@ -58,7 +54,7 @@ TEXTS = {
         "sec_tts": "Voice (TTS)",
         "sec_modules": "Modules",
         "sec_telegram": "Telegram",
-        "ws_setup": "Configure websocket manually?",
+        "ws_setup": "Configure websocket client?",
         "ws_port": "Websocket port",
         "ws_ip": "Websocket IP (Enter = 0.0.0.0)",
         "ws_secret": "Websocket secret (Enter = generate new)",
@@ -164,7 +160,7 @@ def create_config():
         env["ws_secret"] = secrets.token_urlsafe(32)
         ok(t, t["ws_gen"])
 
-    # --- dev: спросить сразу, от него зависит имя env-файла ---
+    # --- dev: от него зависит имя env-файла ---
     dev_mode = ask_bool(t["dev_mode"])
     config["dev"] = dev_mode
 
@@ -181,6 +177,15 @@ def create_config():
             "remote_db_user": ask(t["mysql_user"], "root"),
         }
         env["db_psw"] = ask_secret(t["mysql_pass"])
+    else:
+        # MySQL, но без деталей — плейсхолдеры, чтобы конфиг валидно грузился
+        config["sql"] = {
+            "mysql_lite": False,
+            "dev": False,
+            "remote_mysql": "localhost",
+            "remote_db_port": 3306,
+            "remote_db_user": "root",
+        }
 
     # --- llm ---
     step(3, 6, t["sec_llm"])
@@ -191,38 +196,46 @@ def create_config():
     }
     env["api_key"] = ask_secret(t["llm_key"])
 
-    # --- tts ---
+    # --- tts: секция всегда, enable флаг ---
     step(4, 6, t["sec_tts"])
     tts_on = ask_bool(t["enable_m"].format("TTS"))
-    config["tts"] = {"enable": tts_on}
+    config["tts"] = {
+        "enable": tts_on,
+        "model": ask(t["tts_model"], "s2.1-pro-free") if tts_on else "s2.1-pro-free",
+        "reference_id": ask(t["tts_ref"]) if tts_on else "",
+    }
     if tts_on:
-        config["tts"]["model"] = ask(t["tts_model"], "s2.1-pro-free")
-        config["tts"]["reference_id"] = ask(t["tts_ref"])
         env["fish_api_key"] = ask_secret(t["fish_key"])
 
-    # --- modules ---
+    # --- modules: секции всегда существуют, меняется только enable ---
     step(5, 6, t["sec_modules"])
+    config["internet"] = {"enable": ask_bool(t["enable_m"].format("internet"))}
+
     weather_on = ask_bool(t["enable_m"].format("weather"))
     config["weather"] = {"enable": weather_on}
     if weather_on:
         env["open_weather_key"] = ask_secret(t["weather_key"])
 
-    env.setdefault("open_weather_key", "")
-
-    gh = ask_bool(t["enable_m"].format("github"))
-    config["github"] = {"enable": gh}
-    if gh:
-        config["github"]["username"] = ask(t["github_user"])
+    gh_on = ask_bool(t["enable_m"].format("github"))
+    config["github"] = {
+        "enable": gh_on,
+        "username": ask(t["github_user"]) if gh_on else "",
+    }
+    if gh_on:
         env["github_token"] = ask_secret(t["github_token"])
-    env.setdefault("github_token", "")
 
     # --- telegram ---
     step(6, 6, t["sec_telegram"])
     owner = ask(t["tg_owner"])
-    config["telegram"] = {"enable": True, "telegram_owner_id": int(owner)}
+    config["telegram"] = {"enable": True, "telegram_owner_id": owner}
     env["telegram_bot_token"] = ask_secret(t["bot_token"])
 
     config["timezone"] = ask(t["timezone"], "Europe/Moscow")
+
+    # --- единая структура .env: все ключи всегда, пустые если не выбраны ---
+    for k in ("ws_secret", "db_psw", "api_key", "fish_api_key",
+              "open_weather_key", "github_token", "telegram_bot_token"):
+        env.setdefault(k, "")
 
     # --- write: .env.prod если dev=False, иначе .env.dev ---
     env_filename = ".env.prod" if not dev_mode else ".env.dev"
