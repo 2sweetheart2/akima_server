@@ -9,7 +9,7 @@
 
 ## English
 
-Akima is not a chatbot. She is a persistent digital character who wakes up on schedule, remembers everything you've told her, tracks her own goals, keeps a diary, and talks to you through Telegram. Connect the desktop client and she gets a Live2D avatar whose face she controls herself.
+Akima is not a chatbot. She is a persistent digital character who wakes up on schedule, remembers everything you've told her, tracks her own goals, keeps a diary, and talks to you through Telegram.
 
 She was never designed to be an assistant. She was designed to be *someone*.
 
@@ -28,7 +28,7 @@ She was never designed to be an assistant. She was designed to be *someone*.
 
 ### Voice
 
-- **TTS via Fish Audio** — a your unique voice
+- **TTS via Fish Audio** — her own unique voice
 - **~30 emotion & tone tags** — `[happy]`, `[whispering]`, `[sighing]`, `[break]`... she controls her own intonation inline, straight from the text
 - **STT** — incoming voice messages are transcribed through a local Whisper server
 
@@ -39,20 +39,12 @@ She was never designed to be an assistant. She was designed to be *someone*.
 - **GitHub** — repos, commits, READMEs, file browsing
 - **Calendar** — events with recurrence rules
 - **Filesystem** — her own folder with an explicit permission matrix
+- **Web panel** — the same port serves a browser dashboard protected by `WS_SECRET`: a live agent cost monitor (tokens, latency, per-request costs) streaming over WebSocket
 
 ### Architecture
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│                akima (desktop client)               │
-│  ┌──────────────┐   ┌─────────────────────────────┐ │
-│  │    Live2D    │   │   Emotion sub-agent         │ │
-│  │   avatar     │◄──┤   (translates thought_      │ │
-│  │   (PyQt6)    │   │    emotion → face params)   │ │
-│  └──────────────┘   └─────────────────────────────┘ │
-└──────────────────────┬──────────────────────────────┘
-                       │ WebSocket (token auth)
-┌──────────────────────▼──────────────────────────────┐
 │               akima_server (backend)                │
 │                                                     │
 │   LangChain / LangGraph agent  +  MODULES registry  │
@@ -70,7 +62,9 @@ She was never designed to be an assistant. She was designed to be *someone*.
 
 **Two-layer memory.** Short-term context lives in the LangGraph checkpointer; long-term memory is a separate store with typed records (profile, decisions, personal, diary, self-requests). The agent decides itself what to persist — and it does so *a lot*.
 
-**Mind separated from face.** The main agent replies with text plus a `thought_emotion` field — her internal state in words. A dedicated sub-agent translates that description into Live2D parameters: head angle, mouth shape, blush, tears, star eyes. The avatar animates from what Akima *feels*, not from keyword triggers.
+**Structured replies.** The agent answers with `answer_parts` — text fragments plus `thought_emotion`, her internal state in words. Any WebSocket client receives not just what she said, but how she felt saying it — and can render that however it wants.
+
+**WS auth + web panel.** One port, two worlds: WebSocket clients authenticate with a token, browsers get a `WS_SECRET` login page and the cost monitor behind it.
 
 **Scheduled wake-ups.** On each wake-up she loads her memory, checks the calendar and can proactively message the owner. Separately, the self-scheduler stores one-shot future tasks — each with its own context prompt written by Akima.
 
@@ -79,16 +73,20 @@ She was never designed to be an assistant. She was designed to be *someone*.
 ```bash
 git clone https://github.com/2sweetheart2/akima_server
 cd akima_server
+pip install pyyaml
+python setup_wizard.py
 docker compose up --build
 ```
 
-if you don't want start from docker, you can use
+The **setup wizard** (ru/en) runs on the host *before* Docker — compose reads `.env.prod` at startup, so it must exist first. All the wizard needs is Python with PyYAML.
+
+If you don't want to use docker, you can run directly:
 ```bash
 pip install -r requirements.txt
 python ws_server_auth.py
 ```
 
-On first start the interactive **setup wizard** runs (ru/en):
+The interactive **setup wizard** (ru/en) covers:
 
 1. **WebSocket** — port and secret (the secret is generated for you)
 2. **Mode** — dev or prod (defines `.env.dev` / `.env.prod`)
@@ -113,6 +111,7 @@ akima.py              # agent core: LangGraph, MODULES registry, tools
 config.py             # AkimaConfig: yaml → typed config
 setup_wizard.py       # interactive first-run setup (ru/en)
 ws_server_auth.py     # entrypoint: WS server + Telegram polling
+http_panel/           # web panel: WS_SECRET login page + cost monitor
 memory/mmanager.py    # long-term memory (SQLite / MySQL)
 modules/              # weather, tts, github, telegram, memory...
 prompts/              # prompts, editable without rebuilding
@@ -120,20 +119,20 @@ prompts/              # prompts, editable without rebuilding
 
 ### Tech Stack
 
-Python 3.13 · LangChain + LangGraph · pure asyncio + websockets (no FastAPI) · APScheduler · SQLAlchemy (SQLite / MySQL) · Pydantic · FishTTS · Whisper · torch + transformers (e5-small) · Live2D + PyQt6 desktop client · Docker
+Python 3.11 · LangChain + LangGraph · pure asyncio + websockets (no FastAPI) · APScheduler · SQLAlchemy (SQLite / MySQL) · Pydantic · FishTTS · Whisper · torch + transformers (e5-small) · Docker
 
 ### Roadmap
 
 - [ ] Native client via WebSocket
 - [ ] WebClient via WebSocket
-- [ ] Factorio gameplay (local RL model)
+- [ ] local RL model
 - [ ] More autonomy, less supervision
 
 ---
 
 ## Русский
 
-Акима — не чат-бот. Это постоянный цифровой персонаж, который просыпается по расписанию, помнит всё, что ты ей рассказал, ведёт свои цели и дневник и общается с тобой через Telegram. Подключи десктоп-клиент — и у неё появится Live2D-аватар, мимикой которого она управляет сама.
+Акима — не чат-бот. Это постоянный цифровой персонаж, который просыпается по расписанию, помнит всё, что ты ей рассказал, ведёт свои цели и дневник и общается с тобой через Telegram.
 
 Её никогда не проектировали как ассистента. Её проектировали как *личность*.
 
@@ -152,7 +151,7 @@ Python 3.13 · LangChain + LangGraph · pure asyncio + websockets (no FastAPI) �
 
 ### Голос
 
-- **TTS через Fish Audio** — ваш уникальный голос
+- **TTS через Fish Audio** — её собственный уникальный голос
 - **~30 тегов эмоций и тона** — `[happy]`, `[whispering]`, `[sighing]`, `[break]`... интонацией она управляет прямо из текста
 - **STT** — входящие голосовые распознаёт локальный сервер Whisper
 
@@ -163,20 +162,12 @@ Python 3.13 · LangChain + LangGraph · pure asyncio + websockets (no FastAPI) �
 - **GitHub** — репозитории, коммиты, README, просмотр файлов
 - **Календарь** — события с правилами повторения
 - **Файловая система** — своя папка с явной матрицей прав
+- **Веб-панель** — тот же порт отдаёт браузерный дашборд под `WS_SECRET`: живой монитор расходов агента (токены, задержки, стоимость запросов) в реальном времени через WebSocket
 
 ### Архитектура
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│                akima (desktop client)               │
-│  ┌──────────────┐   ┌─────────────────────────────┐ │
-│  │    Live2D    │   │   Emotion sub-agent         │ │
-│  │   avatar     │◄──┤   (translates thought_      │ │
-│  │   (PyQt6)    │   │    emotion → face params)   │ │
-│  └──────────────┘   └─────────────────────────────┘ │
-└──────────────────────┬──────────────────────────────┘
-                       │ WebSocket (token auth)
-┌──────────────────────▼──────────────────────────────┐
 │               akima_server (backend)                │
 │                                                     │
 │   LangChain / LangGraph agent  +  MODULES registry  │
@@ -194,7 +185,9 @@ Python 3.13 · LangChain + LangGraph · pure asyncio + websockets (no FastAPI) �
 
 **Двухслойная память.** Краткосрочный контекст живёт в чекпойнтере LangGraph; долговременная — отдельное хранилище типизированных записей (профиль, решения, личное, дневник, запросы к себе). Что сохранять, агент решает сам — и делает это *часто*.
 
-**Разум отдельно от лица.** Основной агент отвечает текстом плюс полем `thought_emotion` — её внутреннее состояние словами. Отдельный суб-агент переводит это описание в параметры Live2D: наклон головы, форма рта, румянец, слёзы, звёздочки в глазах. Аватар анимируется от того, что Акима *чувствует*, а не от триггеров по ключевым словам.
+**Структурированные ответы.** Агент отвечает `answer_parts` — фрагменты текста плюс `thought_emotion`, её внутреннее состояние словами. Любой WebSocket-клиент получает не только то, что она сказала, но и то, что она при этом чувствовала — и может отрисовать это как захочет.
+
+**WS-авторизация и веб-панель.** Один порт, два мира: WebSocket-клиенты авторизуются токеном, браузеры попадают на страницу входа по `WS_SECRET`, а за ней — монитор расходов.
 
 **Пробуждения по расписанию.** При каждом пробуждении она загружает память, проверяет календарь и может первой написать владельцу. Отдельно self-scheduler хранит разовые задачи на будущее — у каждой свой контекстный промпт, написанный Акимой.
 
@@ -203,16 +196,20 @@ Python 3.13 · LangChain + LangGraph · pure asyncio + websockets (no FastAPI) �
 ```bash
 git clone https://github.com/2sweetheart2/akima_server
 cd akima_server
+pip install pyyaml
+python setup_wizard.py
 docker compose up --build
 ```
 
-Если вы не хотите запускать в докере, используйте:
+**Setup wizard** (ru/en) создаёт `.env.prod` и `config.yaml` локально. Запускай на хосте *до* Docker — compose читает `.env.prod` при старте, без него контейнер не поднимется. Нужен только Python с PyYAML.
+
+Если не хочешь использовать докер, запусти напрямую:
 ```bash
 pip install -r requirements.txt
 python ws_server_auth.py
 ```
 
-При первом запуске откроется интерактивный **setup wizard** (ru/en):
+Интерактивный **setup wizard** (ru/en) спросит:
 
 1. **WebSocket** — порт и секрет (секрет сгенерируется сам)
 2. **Режим** — dev или prod (определяет файл `.env.dev` / `.env.prod`)
@@ -237,6 +234,7 @@ akima.py              # ядро: LangGraph, MODULES-реестр, инстру�
 config.py             # AkimaConfig: yaml → типизированный конфиг
 setup_wizard.py       # интерактивная первичная настройка (ru/en)
 ws_server_auth.py     # точка входа: WS-сервер + Telegram-поллинг
+http_panel/           # веб-панель: страница входа по WS_SECRET + монитор расходов
 memory/mmanager.py    # долговременная память (SQLite / MySQL)
 modules/              # weather, tts, github, telegram, memory...
 prompts/              # промпты, правятся без пересборки
@@ -244,13 +242,13 @@ prompts/              # промпты, правятся без пересбор
 
 ### Стек
 
-Python 3.13 · LangChain + LangGraph · чистый asyncio + websockets (без FastAPI) · APScheduler · SQLAlchemy (SQLite / MySQL) · Pydantic · FishTTS · Whisper · torch + transformers (e5-small) · Live2D + PyQt6 десктоп-клиент · Docker
+Python 3.11 · LangChain + LangGraph · чистый asyncio + websockets (без FastAPI) · APScheduler · SQLAlchemy (SQLite / MySQL) · Pydantic · FishTTS · Whisper · torch + transformers (e5-small) · Docker
 
 ### Roadmap
 
 - [ ] Нативный клиент через WebSocket
 - [ ] Веб клиент через WebSocket
-- [ ] Factorio gameplay (локальная RL-модель)
+- [ ] локальная RL-модель
 - [ ] Больше автономии, меньше надзора
 
 ---
